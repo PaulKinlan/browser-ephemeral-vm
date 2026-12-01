@@ -1,17 +1,40 @@
 import { VM_PRESETS, WASM_PAGE_SIZE } from "../public/lib/vm-snapshots.js";
 
-const CONTENT_SECURITY_POLICY =
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*;";
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "worker-src 'self' blob:",
+  "style-src 'self' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*",
+].join("; ");
 
 /**
  * Applies explicit security and isolation headers to a Headers instance.
  * @param headers Target response headers
  */
 function applySecurityHeaders(headers: Headers): void {
+  headers.delete("X-Frame-Options");
   headers.set("Content-Security-Policy", CONTENT_SECURITY_POLICY);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+}
+
+function isNoCacheAssetPath(pathname: string): boolean {
+  return (
+    pathname === "/" ||
+    pathname === "/index.html" ||
+    pathname === "/styles.css" ||
+    pathname === "/app.js" ||
+    pathname === "/vm-worker.js" ||
+    (pathname.startsWith("/lib/") && pathname.endsWith(".js"))
+  );
 }
 
 /**
@@ -76,10 +99,20 @@ export default {
         return jsonResponse({ error: "API route not found", path: url.pathname }, 404);
       }
 
-      const assetResponse = await env.ASSETS.fetch(request);
+      const assetRequest =
+        url.pathname === "/" || url.pathname === "/index.html"
+          ? new Request(new URL("/index.html", url.origin).toString(), {
+              method: request.method,
+              headers: request.headers,
+            })
+          : request;
+      const assetResponse = await env.ASSETS.fetch(assetRequest);
       const headers = new Headers(assetResponse.headers);
       applySecurityHeaders(headers);
-      return new Response(assetResponse.body, {
+      if (isNoCacheAssetPath(url.pathname)) {
+        headers.set("Cache-Control", "no-cache");
+      }
+      return new Response(request.method === "HEAD" ? null : assetResponse.body, {
         status: assetResponse.status,
         statusText: assetResponse.statusText,
         headers,

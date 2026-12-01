@@ -18,7 +18,7 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <a href="#main-content" class="skip-link">Skip to workbench</a>
+  <a href="#live-demo" class="skip-link">Skip to workbench</a>
 
   <header class="topbar">
     <div class="container topbar-inner">
@@ -56,22 +56,19 @@
       <p class="eyebrow">Edge-Served Browser Sandbox Prototype · 1-Page Wasm VM (64 KiB)</p>
       <h1>Ephemeral Fuel-Metered WebAssembly VM with OPFS Snapshot Rollback</h1>
       <p class="lede">
-        This prototype executes untrusted byte-mutation workloads inside a Dedicated Web Worker using a
-        self-contained binary <code>.wasm</code> kernel. Every loop iteration decrements an explicit
-        fuel counter and triggers an <code>unreachable</code> trap when fuel reaches zero, while
-        Origin Private File System (OPFS) binary snapshots restore pre-trap linear memory byte-for-byte.
+        <strong>Problem &amp; Hypothesis:</strong> Unbounded guest loops can lock up a browser tab, and aborting mid-run leaves half-mutated state behind. Fuel-metered <code>.wasm</code> linear memory paired with binary Origin Private File System (OPFS) checkpoints provides sub-millisecond deterministic halt via <code>WebAssembly.RuntimeError</code> and byte-exact rollback inside a standard browser tab.
       </p>
     </section>
 
-    <section class="why-callout" aria-label="Why this lab exists and what it is useful for">
+    <section class="why-callout" aria-label="Falsifiable hypothesis signals and starting steps">
       <div class="why-callout-grid">
         <div class="why-callout-item">
-          <span class="why-label">Why this exists</span>
-          <p>Untrusted or model-generated loops running on a web page can freeze the UI thread indefinitely or leave corrupted state behind if aborted halfway through.</p>
+          <span class="why-label">Confirm signal</span>
+          <p>Runaway loops trap via <code>WebAssembly.RuntimeError</code> at the exact fuel limit, and rolling back to a pre-run OPFS checkpoint leaves zero residual mutated bytes in the hex diff.</p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">What it is good for</span>
-          <p>Executing guest code inside a fuel-metered WebAssembly Worker VM backed by byte-exact OPFS memory snapshots that trap cleanly on budget exhaustion and roll back cleanly.</p>
+          <span class="why-label">Falsify signal</span>
+          <p>Checkpoint serialization to OPFS exceeds acceptable turn latency on larger linear memories, or host-import calls stall before the fuel counter decrements.</p>
         </div>
         <div class="why-callout-item">
           <span class="why-label">What to try first</span>
@@ -79,316 +76,13 @@
         </div>
       </div>
     </section>
+
     <nav class="lab-jump-bar" aria-label="Quick section navigation">
-      <a class="jump-pill jump-pill-code" href="#developer-code">&lt;/&gt; Code &amp; Page Setup</a>
-      <a class="jump-pill jump-pill-demo" href="#live-demo">&#9654; Skip to Live Interactive Demo</a>
+      <a class="jump-pill jump-pill-demo" href="#live-demo">&#9654; Live Interactive Demo</a>
+      <a class="jump-pill jump-pill-code" href="#developer-code">&lt;/&gt; How This Is Set Up</a>
     </nav>
-    <section id="developer-code" class="dev-blueprint" aria-label="Developer code and future of web development blueprint">
-      <div class="blueprint-header">
-        <span class="blueprint-eyebrow">Developer Code &amp; Future of Web Development</span>
-        <h2>What You Actually Write With This Pattern</h2>
-        <p class="blueprint-intro">Replacing unbounded main-thread JavaScript evaluation with a Dedicated Worker WebAssembly instance whose execution fuel traps deterministically and whose linear memory restores from OPFS binary checkpoints.</p>
-        <div class="blueprint-files" aria-label="Real implementation source files">
-          <span class="blueprint-files-label">Real source files:</span>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/lib/vm-snapshots.js" target="_blank" rel="noopener noreferrer">public/lib/vm-snapshots.js</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/vm-worker.js" target="_blank" rel="noopener noreferrer">public/vm-worker.js</a>
-        </div>
-      </div>
-      <div class="blueprint-compare">
-        <div class="blueprint-col">
-          <span class="blueprint-col-label blueprint-label-today">Today's pattern (the friction)</span>
-          <pre class="code-view blueprint-code" tabindex="0"><code>// Main-thread eval/Function shares host heap, DOM globals, and has no CPU meter
-const sharedState = { ledger: [100, 200] };
-const fn = new Function("state", untrustedCode);
 
-try {
-  fn(sharedState); // Infinite loop blocks UI; partial writes survive abort
-} catch (err) {
-  // sharedState.ledger remains mutated with no byte-level snapshot
-}</code></pre>
-        </div>
-        <div class="blueprint-col">
-          <span class="blueprint-col-label blueprint-label-future">With this pattern (what you author)</span>
-          <pre class="code-view blueprint-code" tabindex="0"><code>// Dedicated Worker hosts 64 KiB .wasm memory + OPFS SyncAccessHandle checkpoints
-const vm = new Worker("/vm-worker.js", { type: "module" });
-
-vm.postMessage({ requestId: 1, action: "saveCheckpoint", label: "clean-base" });
-vm.postMessage({
-  requestId: 2,
-  action: "runWorkload",
-  kind: "run_steps",
-  steps: 500,
-  fuelLimit: 50, // traps with WebAssembly.RuntimeError (unreachable) at fuel == 0
-});
-// Restore linear memory deterministically from vm-ckpt-001-clean-base.bin
-vm.postMessage({ requestId: 3, action: "restoreCheckpoint", filename: "vm-ckpt-001-clean-base.bin" });</code></pre>
-        </div>
-      </div>
-      <details class="blueprint-details blueprint-setup" open>
-        <summary>Complete Page Setup: Real Definition, HTML Markup &amp; Wiring</summary>
-        <p class="blueprint-setup-note">End-to-end wiring from <code>public/index.html</code>, <code>public/lib/vm-snapshots.js</code>, <code>public/app.js</code>, <code>public/vm-worker.js</code>, and <code>src/worker.ts</code>: the page sends fuel-limited workloads to a module Dedicated Worker that executes a generated 1-page WebAssembly binary and reads/writes raw 64 KiB <code>vm-ckpt-*.bin</code> snapshots via OPFS <code>FileSystemSyncAccessHandle</code>.</p>
-        <pre class="code-view blueprint-code" tabindex="0"><code>&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
-&lt;form id="workload-form"&gt;
-  &lt;select id="input-kind"&gt;&lt;option value="run_steps"&gt;run_steps&lt;/option&gt;&lt;/select&gt;
-  &lt;input id="input-steps" type="number" value="200"&gt;
-  &lt;input id="input-fuel" type="number" value="5000"&gt;
-  &lt;input id="input-offset" type="number" value="0"&gt;
-&lt;/form&gt;
-&lt;tbody id="checkpoint-tbody"&gt;&lt;/tbody&gt;
-&lt;div id="memory-byte-grid" class="byte-grid"&gt;&lt;/div&gt;
-&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
-
-// 2. Concrete Fuel Presets &amp; Checkpoint Binary Format (public/lib/vm-snapshots.js &amp; public/vm-worker.js)
-export const WASM_PAGE_SIZE = 65536;
-export const VM_PRESETS = Object.freeze([
-  Object.freeze({ id: "counter-fill", name: "Counter Fill (200 steps, fuel 5000)", kind: "run_steps", steps: 200, fuelLimit: 5000, offset: 0, expectedOutcome: "completed" }),
-  Object.freeze({ id: "fuel-trap", name: "Fuel-Exhaustion Trap (500 steps, fuel 50)", kind: "run_steps", steps: 500, fuelLimit: 50, offset: 0, expectedOutcome: "trap" }),
-  Object.freeze({ id: "string-patch", name: "String Buffer Patch (offset 0x0100)", kind: "patch_bytes", steps: 24, fuelLimit: 256, offset: 256, payloadText: "VM_STATE:PATCHED_OK_2026", expectedOutcome: "completed" }),
-]);
-// Binary format: raw 65,536-byte WebAssembly.Memory dump in OPFS file `vm-ckpt-001-&lt;tag&gt;.bin` + SHA-256 hashMemoryBytes()
-
-// 3. Host Bootstrap, Dedicated Worker SyncAccessHandle OPFS Checkpoint/Restore &amp; Edge Headers
-const worker = new Worker("/vm-worker.js", { type: "module" });
-worker.postMessage({ requestId: 1, action: "runWorkload", kind: "run_steps", steps: 500, fuelLimit: 50, offset: 0 });
-// public/vm-worker.js — instantiate generated .wasm kernel &amp; persist via SyncAccessHandle:
-const compiled = await WebAssembly.instantiate(buildFuelWasmModule());
-const memory = compiled.instance.exports.memory;
-const rootDir = await navigator.storage.getDirectory();
-const handle = await rootDir.getFileHandle("vm-ckpt-001-clean-base.bin", { create: true });
-const access = await handle.createSyncAccessHandle();
-try {
-  access.truncate(0);
-  access.write(captureMemoryBytes(memory), { at: 0 });
-  access.flush();
-} finally { access.close(); }
-// Restore path: access.read(out, { at: 0 }) -&gt; restoreMemoryBytes(memory, out);
-// src/worker.ts emits CSP `script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:` + GET /api/presets</code></pre>
-      </details>
-      <details class="blueprint-details">
-        <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
-        <pre class="code-view blueprint-code" tabindex="0"><code>// public/lib/vm-snapshots.js — exported .wasm kernel + linear memory snapshot helpers
-const wasmBytes = buildFuelWasmModule(); // exports: memory (65536 B), run_steps, mutate_cell
-const { instance } = await WebAssembly.instantiate(wasmBytes);
-
-// public/vm-worker.js — fuel-metered execution + OPFS FileSystemSyncAccessHandle I/O
-try {
-  remainingFuel = instance.exports.run_steps(steps, fuelLimit, offset);
-} catch (err) {
-  trapped = err instanceof WebAssembly.RuntimeError; // unreachable on fuel == 0
-}
-const access = await fileHandle.createSyncAccessHandle();
-access.truncate(0);
-access.write(captureMemoryBytes(instance.exports.memory), { at: 0 });
-access.flush();
-access.close();</code></pre>
-      </details>
-      <div class="blueprint-shifts">
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">What disappears</span>
-          <p>Main-thread <code>eval()</code> and <code>new Function()</code>, shared mutable JS object heaps across untrusted tasks, and manual ad-hoc cleanup after partial failures.</p>
-        </div>
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">What becomes explicit</span>
-          <p>Instruction fuel budgets compiled into <code>.wasm</code> bytecode (<code>run_steps(steps, fuelLimit, offset)</code>), deterministic traps, SHA-256 memory digests, and byte-exact OPFS snapshots (<code>vm-ckpt-*.bin</code>).</p>
-        </div>
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">Platform gaps remaining</span>
-          <p>WebAssembly offers no built-in runtime instruction-interrupt timer without guest instrumentation or fuel counters, and cross-origin restricted iframes fall back to an in-Worker <code>Map</code> when OPFS sync handles are blocked.</p>
-        </div>
-      </div>
-    </section>
     <div id="live-demo" class="live-demo-anchor" tabindex="-1"></div>
-
-    <section aria-labelledby="concepts-heading">
-      <h2 id="concepts-heading" class="visually-hidden">Core Concepts</h2>
-      <div class="concept-grid">
-        <article class="concept-card">
-          <p class="card-index">1. The Problem</p>
-          <h3>Unbounded Loops &amp; Partial State</h3>
-          <p>
-            Running unverified WebAssembly or script workloads on the main thread risks freezing UI
-            frames via infinite loops. Worse, aborting mid-execution leaves linear memory partially
-            mutated with no clean revert boundary.
-          </p>
-        </article>
-
-        <article class="concept-card">
-          <p class="card-index">2. The Goal</p>
-          <h3>Bounded Execution &amp; Fast Rollback</h3>
-          <p>
-            Isolate guest execution off the main thread in a Dedicated Worker with a strict 1-page
-            (65,536-byte) memory ceiling, deterministic fuel exhaustion via
-            <code>WebAssembly.RuntimeError</code>, and millisecond snapshot recovery.
-          </p>
-        </article>
-
-        <article class="concept-card">
-          <p class="card-index">3. How It Works</p>
-          <h3>Fuel Counter + OPFS Binary Checkpoints</h3>
-          <p>
-            <code>buildFuelWasmModule()</code> emits a valid <code>.wasm</code> binary whose
-            <code>run_steps</code> loop checks <code>fuel &lt;= 0</code> before each write. Snapshots
-            persist as <code>vm-ckpt-*.bin</code> inside OPFS (or an in-Worker <code>Map</code>
-            when third-party iframes restrict storage).
-          </p>
-        </article>
-      </div>
-    </section>
-
-    <section class="panel diagram-panel" aria-labelledby="architecture-heading">
-      <div class="panel-header">
-        <div>
-          <h2 id="architecture-heading">Runtime Isolation &amp; Rollback Architecture</h2>
-          <p class="panel-subtitle">
-            Boundary flow from host tab controls through Dedicated Worker execution, fuel trap handling,
-            and binary OPFS snapshot diffing.
-          </p>
-        </div>
-        <button
-          type="button"
-          class="btn btn-subtle"
-          popovertarget="persistence-popover"
-        >OPFS &amp; Sandbox Rules</button>
-      </div>
-
-      <div id="persistence-popover" popover="auto" class="popover-card">
-        <p class="popover-title">Storage &amp; Iframe Isolation Behavior</p>
-        <p>
-          Inside a first-party origin, the Dedicated Worker opens
-          <code>navigator.storage.getDirectory()</code> and writes 64 KiB checkpoints via
-          <code>FileSystemSyncAccessHandle</code> (or <code>createWritable()</code>).
-        </p>
-        <p>
-          If embedded inside a restricted third-party iframe where OPFS throws
-          <code>SecurityError</code> or <code>NotAllowedError</code>, the worker automatically routes
-          <code>vm-ckpt-*.bin</code> snapshots to its isolated in-Worker <code>Map</code> and
-          reports the fallback mode in telemetry.
-        </p>
-      </div>
-
-      <figure class="diagram-figure">
-        <svg
-          class="arch-svg"
-          viewBox="0 0 960 220"
-          role="img"
-          aria-labelledby="arch-svg-title arch-svg-desc"
-        >
-          <title id="arch-svg-title">Browser Ephemeral VM Runtime Flow</title>
-          <desc id="arch-svg-desc">
-            Four-stage pipeline: Host Tab UI sends commands via postMessage to the Dedicated VM Worker,
-            which executes the fuel-metered .wasm module and persists or restores 64 KiB snapshots via OPFS
-            and byte-diff comparison.
-          </desc>
-
-          <defs>
-            <marker
-              id="arrow-ink"
-              viewBox="0 0 10 10"
-              refX="8"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#161614" />
-            </marker>
-            <marker
-              id="arrow-accent"
-              viewBox="0 0 10 10"
-              refX="8"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
-            </marker>
-            <marker
-              id="arrow-ok"
-              viewBox="0 0 10 10"
-              refX="8"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#166534" />
-            </marker>
-          </defs>
-
-          <!-- Stage 1: Host Tab -->
-          <rect x="14" y="24" width="196" height="148" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5" />
-          <rect x="14" y="24" width="196" height="28" rx="6" fill="#faf8f4" stroke="#e4dfd3" stroke-width="1" />
-          <text x="26" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#1d4ed8">1. HOST TAB (UI)</text>
-          <text x="26" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">Main Thread</text>
-          <text x="26" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Preset fetch (/api/presets)</text>
-          <text x="26" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Zero innerHTML DOM</text>
-          <text x="26" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Never blocked by guest loop</text>
-          <text x="26" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#161614">CSP: wasm-unsafe-eval</text>
-
-          <!-- Arrow 1 -> 2 -->
-          <line x1="212" y1="88" x2="256" y2="88" stroke="#161614" stroke-width="1.5" marker-end="url(#arrow-ink)" />
-          <text x="234" y="78" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#57534e">postMsg</text>
-
-          <!-- Stage 2: Dedicated VM Worker -->
-          <rect x="260" y="24" width="210" height="148" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5" />
-          <rect x="260" y="24" width="210" height="28" rx="6" fill="#faf8f4" stroke="#e4dfd3" stroke-width="1" />
-          <text x="272" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#1d4ed8">2. DEDICATED WORKER</text>
-          <text x="272" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">public/vm-worker.js</text>
-          <text x="272" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Off-thread isolation boundary</text>
-          <text x="272" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Catches RuntimeError traps</text>
-          <text x="272" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Computes SHA-256 memHash</text>
-          <text x="272" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#161614">try { run_steps } catch (e)</text>
-
-          <!-- Arrow 2 -> 3 -->
-          <line x1="472" y1="88" x2="516" y2="88" stroke="#1d4ed8" stroke-width="1.5" marker-end="url(#arrow-accent)" />
-          <text x="494" y="78" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#1d4ed8">exec</text>
-
-          <!-- Stage 3: .wasm + Fuel Meter -->
-          <rect x="520" y="24" width="206" height="148" rx="6" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5" />
-          <rect x="520" y="24" width="206" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1" />
-          <text x="532" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#1d4ed8">3. .WASM + FUEL METER</text>
-          <text x="532" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">1-Page Linear Memory</text>
-          <text x="532" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• memory: 1 page (65,536 B)</text>
-          <text x="532" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• run_steps(n, fuel, offset)</text>
-          <text x="532" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#991b1b">• fuel &lt;= 0 → unreachable</text>
-          <text x="532" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#161614">mutate_cell(offset, byte)</text>
-
-          <!-- Arrow 3 -> 4 -->
-          <line x1="728" y1="88" x2="764" y2="88" stroke="#166534" stroke-width="1.5" marker-end="url(#arrow-ok)" />
-          <text x="746" y="78" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#166534">sync</text>
-
-          <!-- Stage 4: OPFS Checkpoint + Byte Diff -->
-          <rect x="768" y="24" width="178" height="148" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.5" />
-          <rect x="768" y="24" width="178" height="28" rx="6" fill="#f0fdf4" stroke="#bbf7d0" stroke-width="1" />
-          <text x="780" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#166534">4. OPFS + BYTE DIFF</text>
-          <text x="780" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">Binary Snapshots</text>
-          <text x="780" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• vm-ckpt-*.bin (64 KiB)</text>
-          <text x="780" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• computeMemoryDiff()</text>
-          <text x="780" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• restoreMemoryBytes()</text>
-          <text x="780" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#166534">Map fallback in iframes</text>
-
-          <!-- Bottom Rollback Return Path -->
-          <path
-            d="M 857 174 L 857 198 L 623 198 L 623 176"
-            fill="none"
-            stroke="#166534"
-            stroke-width="1.5"
-            stroke-dasharray="4 3"
-            marker-end="url(#arrow-ok)"
-          />
-          <text x="740" y="213" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#166534">
-            rollback: restore exact pre-trap bytes into WebAssembly.Memory
-          </text>
-        </svg>
-        <figcaption>
-          Figure 1: Dedicated Worker execution isolates fuel-metered WebAssembly traps from the host tab
-          and persists 64 KiB binary checkpoints in OPFS for deterministic byte rollback.
-        </figcaption>
-      </figure>
-    </section>
 
     <section class="panel try-panel" aria-labelledby="try-heading">
       <div class="panel-header">
@@ -608,23 +302,329 @@ access.close();</code></pre>
               <span id="diff-summary-line">Awaiting first VM run…</span>
               <span id="diff-range-line">Ranges: none</span>
             </div>
-            <pre tabindex="0" class="code-view"><code id="code-hex-diff">Initializing VM memory diff view…</code></pre>
+            <pre tabindex="0" class="code-view"><code id="code-hex-diff" data-lang="wire">Initializing VM memory diff view…</code></pre>
           </div>
         </details>
 
         <details name="wire">
           <summary>Dedicated Worker <code>postMessage</code> &amp; <code>GET /api/presets</code> Wire Log</summary>
           <div class="details-body">
-            <pre tabindex="0" class="code-view"><code id="code-wire-log">Waiting for Worker initialization and /api/presets fetch…</code></pre>
+            <pre tabindex="0" class="code-view"><code id="code-wire-log" data-lang="wire">Waiting for Worker initialization and /api/presets fetch…</code></pre>
           </div>
         </details>
 
         <details name="wire">
           <summary>Generated <code>.wasm</code> Binary Kernel &amp; WAT Listing</summary>
           <div class="details-body">
-            <pre tabindex="0" class="code-view"><code id="code-wasm-disasm">Compiling binary .wasm module in Dedicated Worker…</code></pre>
+            <pre tabindex="0" class="code-view"><code id="code-wasm-disasm" data-lang="wat">Compiling binary .wasm module in Dedicated Worker…</code></pre>
           </div>
         </details>
+      </div>
+    </section>
+
+    <section aria-labelledby="concepts-heading">
+      <h2 id="concepts-heading" class="visually-hidden">Core Concepts</h2>
+      <div class="concept-grid">
+        <article class="concept-card">
+          <p class="card-index">1. The Problem</p>
+          <h3>Unbounded Loops &amp; Partial State</h3>
+          <p>
+            Running unverified WebAssembly or script workloads on the main thread risks freezing UI
+            frames via infinite loops. Worse, aborting mid-execution leaves linear memory partially
+            mutated with no clean revert boundary.
+          </p>
+        </article>
+
+        <article class="concept-card">
+          <p class="card-index">2. The Goal</p>
+          <h3>Bounded Execution &amp; Fast Rollback</h3>
+          <p>
+            Isolate guest execution off the main thread in a Dedicated Worker with a strict 1-page
+            (65,536-byte) memory ceiling, deterministic fuel exhaustion via
+            <code>WebAssembly.RuntimeError</code>, and millisecond snapshot recovery.
+          </p>
+        </article>
+
+        <article class="concept-card">
+          <p class="card-index">3. How It Works</p>
+          <h3>Fuel Counter + OPFS Binary Checkpoints</h3>
+          <p>
+            <code>buildFuelWasmModule()</code> emits a valid <code>.wasm</code> binary whose
+            <code>run_steps</code> loop checks <code>fuel &lt;= 0</code> before each write. Snapshots
+            persist as <code>vm-ckpt-*.bin</code> inside OPFS (or an in-Worker <code>Map</code>
+            when third-party iframes restrict storage).
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <section class="panel diagram-panel" aria-labelledby="architecture-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="architecture-heading">Runtime Isolation &amp; Rollback Architecture</h2>
+          <p class="panel-subtitle">
+            Boundary flow from host tab controls through Dedicated Worker execution, fuel trap handling,
+            and binary OPFS snapshot diffing.
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-subtle"
+          popovertarget="persistence-popover"
+        >OPFS &amp; Sandbox Rules</button>
+      </div>
+
+      <div id="persistence-popover" popover="auto" class="popover-card">
+        <p class="popover-title">Storage &amp; Iframe Isolation Behavior</p>
+        <p>
+          Inside a first-party origin, the Dedicated Worker opens
+          <code>navigator.storage.getDirectory()</code> and writes 64 KiB checkpoints via
+          <code>FileSystemSyncAccessHandle</code> (or <code>createWritable()</code>).
+        </p>
+        <p>
+          If embedded inside a restricted third-party iframe where OPFS throws
+          <code>SecurityError</code> or <code>NotAllowedError</code>, the worker automatically routes
+          <code>vm-ckpt-*.bin</code> snapshots to its isolated in-Worker <code>Map</code> and
+          reports the fallback mode in telemetry.
+        </p>
+      </div>
+
+      <figure class="diagram-figure">
+        <svg
+          class="arch-svg"
+          viewBox="0 0 960 220"
+          role="img"
+          aria-labelledby="arch-svg-title arch-svg-desc"
+        >
+          <title id="arch-svg-title">Browser Ephemeral VM Runtime Flow</title>
+          <desc id="arch-svg-desc">
+            Four-stage pipeline: Host Tab UI sends commands via postMessage to the Dedicated VM Worker,
+            which executes the fuel-metered .wasm module and persists or restores 64 KiB snapshots via OPFS
+            and byte-diff comparison.
+          </desc>
+
+          <defs>
+            <marker
+              id="arrow-ink"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#161614" />
+            </marker>
+            <marker
+              id="arrow-accent"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
+            </marker>
+            <marker
+              id="arrow-ok"
+              viewBox="0 0 10 10"
+              refX="8"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#166534" />
+            </marker>
+          </defs>
+
+          <!-- Stage 1: Host Tab -->
+          <rect x="14" y="24" width="196" height="148" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5" />
+          <rect x="14" y="24" width="196" height="28" rx="6" fill="#faf8f4" stroke="#e4dfd3" stroke-width="1" />
+          <text x="26" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#1d4ed8">1. HOST TAB (UI)</text>
+          <text x="26" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">Main Thread</text>
+          <text x="26" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Preset fetch (/api/presets)</text>
+          <text x="26" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Pure DOM node rendering</text>
+          <text x="26" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Never blocked by guest loop</text>
+          <text x="26" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#161614">CSP: wasm-unsafe-eval</text>
+
+          <!-- Arrow 1 -> 2 -->
+          <line x1="212" y1="88" x2="256" y2="88" stroke="#161614" stroke-width="1.5" marker-end="url(#arrow-ink)" />
+          <text x="234" y="78" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#57534e">postMsg</text>
+
+          <!-- Stage 2: Dedicated VM Worker -->
+          <rect x="260" y="24" width="210" height="148" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5" />
+          <rect x="260" y="24" width="210" height="28" rx="6" fill="#faf8f4" stroke="#e4dfd3" stroke-width="1" />
+          <text x="272" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#1d4ed8">2. DEDICATED WORKER</text>
+          <text x="272" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">public/vm-worker.js</text>
+          <text x="272" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Off-thread isolation boundary</text>
+          <text x="272" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Catches RuntimeError traps</text>
+          <text x="272" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Computes SHA-256 memHash</text>
+          <text x="272" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#161614">try { run_steps } catch (e)</text>
+
+          <!-- Arrow 2 -> 3 -->
+          <line x1="472" y1="88" x2="516" y2="88" stroke="#1d4ed8" stroke-width="1.5" marker-end="url(#arrow-accent)" />
+          <text x="494" y="78" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#1d4ed8">exec</text>
+
+          <!-- Stage 3: .wasm + Fuel Meter -->
+          <rect x="520" y="24" width="206" height="148" rx="6" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5" />
+          <rect x="520" y="24" width="206" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1" />
+          <text x="532" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#1d4ed8">3. .WASM + FUEL METER</text>
+          <text x="532" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">1-Page Linear Memory</text>
+          <text x="532" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• memory: 1 page (65,536 B)</text>
+          <text x="532" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• run_steps(n, fuel, offset)</text>
+          <text x="532" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#991b1b">• fuel &lt;= 0 → unreachable</text>
+          <text x="532" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#161614">mutate_cell(offset, byte)</text>
+
+          <!-- Arrow 3 -> 4 -->
+          <line x1="728" y1="88" x2="764" y2="88" stroke="#166534" stroke-width="1.5" marker-end="url(#arrow-ok)" />
+          <text x="746" y="78" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#166534">sync</text>
+
+          <!-- Stage 4: OPFS Checkpoint + Byte Diff -->
+          <rect x="768" y="24" width="178" height="148" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.5" />
+          <rect x="768" y="24" width="178" height="28" rx="6" fill="#f0fdf4" stroke="#bbf7d0" stroke-width="1" />
+          <text x="780" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#166534">4. OPFS + BYTE DIFF</text>
+          <text x="780" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">Binary Snapshots</text>
+          <text x="780" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• vm-ckpt-*.bin (64 KiB)</text>
+          <text x="780" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• computeMemoryDiff()</text>
+          <text x="780" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• restoreMemoryBytes()</text>
+          <text x="780" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#166534">Map fallback in iframes</text>
+
+          <!-- Bottom Rollback Return Path -->
+          <path
+            d="M 857 174 L 857 198 L 623 198 L 623 176"
+            fill="none"
+            stroke="#166534"
+            stroke-width="1.5"
+            stroke-dasharray="4 3"
+            marker-end="url(#arrow-ok)"
+          />
+          <text x="740" y="213" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#166534">
+            rollback: restore exact pre-trap bytes into WebAssembly.Memory
+          </text>
+        </svg>
+        <figcaption>
+          Figure 1: Dedicated Worker execution isolates fuel-metered WebAssembly traps from the host tab
+          and persists 64 KiB binary checkpoints in OPFS for deterministic byte rollback.
+        </figcaption>
+      </figure>
+    </section>
+
+    <section id="developer-code" class="dev-blueprint" aria-label="How this lab is set up and developer code blueprint">
+      <div class="blueprint-header">
+        <span class="blueprint-eyebrow">How This Is Set Up</span>
+        <h2>Fuel-Metered Wasm Worker &amp; OPFS Checkpoint Wiring</h2>
+        <p class="blueprint-intro">Replacing unbounded main-thread JavaScript execution with a Dedicated Worker WebAssembly instance whose execution fuel traps deterministically and whose linear memory restores from OPFS binary checkpoints.</p>
+        <div class="blueprint-files" aria-label="Real implementation source files">
+          <span class="blueprint-files-label">Real source files:</span>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/lib/vm-snapshots.js" target="_blank" rel="noopener noreferrer">public/lib/vm-snapshots.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/lib/syntax-highlight.js" target="_blank" rel="noopener noreferrer">public/lib/syntax-highlight.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/vm-worker.js" target="_blank" rel="noopener noreferrer">public/vm-worker.js</a>
+        </div>
+      </div>
+      <div class="blueprint-compare">
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-today">Unbounded main-thread loop (blocks &amp; corrupts)</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// Running guest loops on the main thread shares host state with no CPU meter
+const sharedState = { ledger: [100, 200] };
+
+try {
+  runGuestLoop(sharedState); // Infinite loop locks UI; partial writes survive abort
+} catch (err) {
+  // sharedState.ledger remains partially mutated with no byte-level snapshot
+}</code></pre>
+        </div>
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-future">Fuel-metered Wasm Worker + OPFS rollback</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// Dedicated Worker hosts 64 KiB .wasm memory + OPFS SyncAccessHandle checkpoints
+const vm = new Worker("/vm-worker.js", { type: "module" });
+
+vm.postMessage({ requestId: 1, action: "saveCheckpoint", label: "clean-base" });
+vm.postMessage({
+  requestId: 2,
+  action: "runWorkload",
+  kind: "run_steps",
+  steps: 500,
+  fuelLimit: 50, // traps with WebAssembly.RuntimeError (unreachable) at fuel == 0
+});
+// Restore linear memory deterministically from vm-ckpt-001-clean-base.bin
+vm.postMessage({ requestId: 3, action: "restoreCheckpoint", filename: "vm-ckpt-001-clean-base.bin" });</code></pre>
+        </div>
+      </div>
+      <details class="blueprint-details blueprint-setup">
+        <summary>Complete Page Setup: Presets, Worker RPC &amp; OPFS SyncAccessHandle I/O</summary>
+        <p class="blueprint-setup-note">End-to-end wiring from <code>public/index.html</code>, <code>public/lib/vm-snapshots.js</code>, <code>public/app.js</code>, <code>public/vm-worker.js</code>, and <code>src/worker.ts</code>: the page sends fuel-limited workloads to a module Dedicated Worker that executes a generated 1-page WebAssembly binary and reads/writes raw 64 KiB <code>vm-ckpt-*.bin</code> snapshots via OPFS <code>FileSystemSyncAccessHandle</code>.</p>
+        <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
+&lt;form id="workload-form"&gt;
+  &lt;select id="input-kind"&gt;&lt;option value="run_steps"&gt;run_steps&lt;/option&gt;&lt;/select&gt;
+  &lt;input id="input-steps" type="number" value="200"&gt;
+  &lt;input id="input-fuel" type="number" value="5000"&gt;
+  &lt;input id="input-offset" type="number" value="0"&gt;
+&lt;/form&gt;
+&lt;tbody id="checkpoint-tbody"&gt;&lt;/tbody&gt;
+&lt;div id="memory-byte-grid" class="byte-grid"&gt;&lt;/div&gt;
+&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
+
+// 2. Concrete Fuel Presets &amp; Checkpoint Binary Format (public/lib/vm-snapshots.js &amp; public/vm-worker.js)
+export const WASM_PAGE_SIZE = 65536;
+export const VM_PRESETS = Object.freeze([
+  Object.freeze({ id: "counter-fill", name: "Counter Fill (200 steps, fuel 5000)", kind: "run_steps", steps: 200, fuelLimit: 5000, offset: 0, expectedOutcome: "completed" }),
+  Object.freeze({ id: "fuel-trap", name: "Fuel-Exhaustion Trap (500 steps, fuel 50)", kind: "run_steps", steps: 500, fuelLimit: 50, offset: 0, expectedOutcome: "trap" }),
+  Object.freeze({ id: "string-patch", name: "String Buffer Patch (offset 0x0100)", kind: "patch_bytes", steps: 24, fuelLimit: 256, offset: 256, payloadText: "VM_STATE:PATCHED_OK_2026", expectedOutcome: "completed" }),
+]);
+// Binary format: raw 65,536-byte WebAssembly.Memory dump in OPFS file `vm-ckpt-001-&lt;tag&gt;.bin` + SHA-256 hashMemoryBytes()
+
+// 3. Host Bootstrap, Dedicated Worker SyncAccessHandle OPFS Checkpoint/Restore &amp; Edge Headers
+const worker = new Worker("/vm-worker.js", { type: "module" });
+worker.postMessage({ requestId: 1, action: "runWorkload", kind: "run_steps", steps: 500, fuelLimit: 50, offset: 0 });
+// public/vm-worker.js — instantiate generated .wasm kernel &amp; persist via SyncAccessHandle:
+const compiled = await WebAssembly.instantiate(buildFuelWasmModule());
+const memory = compiled.instance.exports.memory;
+const rootDir = await navigator.storage.getDirectory();
+const handle = await rootDir.getFileHandle("vm-ckpt-001-clean-base.bin", { create: true });
+const access = await handle.createSyncAccessHandle();
+try {
+  access.truncate(0);
+  access.write(captureMemoryBytes(memory), { at: 0 });
+  access.flush();
+} finally { access.close(); }
+// Restore path: access.read(out, { at: 0 }) -&gt; restoreMemoryBytes(memory, out);
+// src/worker.ts emits CSP `script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:` + GET /api/presets</code></pre>
+      </details>
+      <details class="blueprint-details">
+        <summary>Core Plumbing Required Today (Wasm Kernel Execution &amp; Snapshot Diffing)</summary>
+        <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// public/lib/vm-snapshots.js — exported .wasm kernel + linear memory snapshot helpers
+const wasmBytes = buildFuelWasmModule(); // exports: memory (65536 B), run_steps, mutate_cell
+const { instance } = await WebAssembly.instantiate(wasmBytes);
+
+// public/vm-worker.js — fuel-metered execution + OPFS FileSystemSyncAccessHandle I/O
+try {
+  remainingFuel = instance.exports.run_steps(steps, fuelLimit, offset);
+} catch (err) {
+  trapped = err instanceof WebAssembly.RuntimeError; // unreachable on fuel == 0
+}
+const access = await fileHandle.createSyncAccessHandle();
+access.truncate(0);
+access.write(captureMemoryBytes(instance.exports.memory), { at: 0 });
+access.flush();
+access.close();</code></pre>
+      </details>
+      <div class="blueprint-shifts">
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What disappears</span>
+          <p>Unmetered main-thread dynamic script execution, shared mutable JS object heaps across untrusted tasks, and manual ad-hoc cleanup after partial failures.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What becomes explicit</span>
+          <p>Instruction fuel budgets compiled into <code>.wasm</code> bytecode (<code>run_steps(steps, fuelLimit, offset)</code>), deterministic traps, SHA-256 memory digests, and byte-exact OPFS snapshots (<code>vm-ckpt-*.bin</code>).</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">Platform gaps remaining</span>
+          <p>WebAssembly offers no built-in runtime instruction-interrupt timer without guest instrumentation or fuel counters, and cross-origin restricted iframes fall back to an in-Worker <code>Map</code> when OPFS sync handles are blocked.</p>
+        </div>
       </div>
     </section>
   </main>

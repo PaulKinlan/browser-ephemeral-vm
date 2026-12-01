@@ -1,9 +1,10 @@
 import { VM_PRESETS, toHex } from "./lib/vm-snapshots.js";
+import { highlightElement } from "./lib/syntax-highlight.js";
 
 /**
  * Host tab controller for browser-ephemeral-vm.
  * Communicates with /vm-worker.js via postMessage and fetches presets from /api/presets.
- * Never assigns innerHTML anywhere; builds all DOM nodes via createElement/textContent.
+ * Builds all DOM nodes purely via createElement/textContent/DocumentFragment.
  */
 
 const worker = new Worker("/vm-worker.js", { type: "module" });
@@ -105,7 +106,7 @@ function appendWireLog(direction, label, detail) {
     );
   }
   sections.push("=== Host <-> Dedicated Worker postMessage Frames ===", ...state.wireLogLines);
-  els.codeWireLog.textContent = sections.join("\n");
+  highlightElement(els.codeWireLog, sections.join("\n"), "wire");
 }
 
 /**
@@ -188,7 +189,7 @@ function renderByteGrid(bytes, windowStart, changedOffsets) {
 }
 
 /**
- * Renders the saved checkpoints table safely without innerHTML.
+ * Renders the saved checkpoints table safely using DOM APIs.
  * @param {Array<any>} checkpoints
  */
 function renderCheckpointsTable(checkpoints) {
@@ -357,7 +358,7 @@ function renderHexDiffInspector(res) {
     lines.push(`[Linear Memory Window 0x${toHex(res.windowStart ?? 0, 4)}]`, res.windowHex);
   }
 
-  els.codeHexDiff.textContent = lines.join("\n");
+  highlightElement(els.codeHexDiff, lines.join("\n"), "wire");
 }
 
 /**
@@ -607,7 +608,14 @@ async function fetchEdgePresets() {
   renderPresetButtons();
 }
 
+function highlightStaticCodeBlocks() {
+  for (const codeEl of document.querySelectorAll("pre.blueprint-code code")) {
+    highlightElement(/** @type {HTMLElement} */ (codeEl), undefined, "js");
+  }
+}
+
 async function bootstrap() {
+  highlightStaticCodeBlocks();
   syncPatchFieldVisibility();
   renderPresetButtons();
 
@@ -617,14 +625,18 @@ async function bootstrap() {
   if (initRes.kernelDesc) {
     const k = initRes.kernelDesc;
     const exportLines = k.exports.map((ex) => `  export "${ex.name}" (${ex.kind}): ${ex.detail}`);
-    els.codeWasmDisasm.textContent = [
-      `Binary size: ${k.byteLength} bytes`,
-      `Magic + version: ${k.magicHex}`,
-      "Exports:",
-      ...exportLines,
-      "",
-      k.watListing,
-    ].join("\n");
+    highlightElement(
+      els.codeWasmDisasm,
+      [
+        `Binary size: ${k.byteLength} bytes`,
+        `Magic + version: ${k.magicHex}`,
+        "Exports:",
+        ...exportLines,
+        "",
+        k.watListing,
+      ].join("\n"),
+      "wat"
+    );
   }
 
   setStatus("READY", "ok");
