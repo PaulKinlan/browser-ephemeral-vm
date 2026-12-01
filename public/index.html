@@ -473,6 +473,13 @@
         <span class="blueprint-eyebrow">Developer Code &amp; Future of Web Development</span>
         <h2>What You Actually Write With This Pattern</h2>
         <p class="blueprint-intro">Replacing unbounded main-thread JavaScript evaluation with a Dedicated Worker WebAssembly instance whose execution fuel traps deterministically and whose linear memory restores from OPFS binary checkpoints.</p>
+        <div class="blueprint-files" aria-label="Real implementation source files">
+          <span class="blueprint-files-label">Real source files:</span>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/lib/vm-snapshots.js" target="_blank" rel="noopener noreferrer">public/lib/vm-snapshots.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/browser-ephemeral-vm/blob/main/public/vm-worker.js" target="_blank" rel="noopener noreferrer">public/vm-worker.js</a>
+        </div>
       </div>
       <div class="blueprint-compare">
         <div class="blueprint-col">
@@ -504,6 +511,46 @@ vm.postMessage({
 vm.postMessage({ requestId: 3, action: "restoreCheckpoint", filename: "vm-ckpt-001-clean-base.bin" });</code></pre>
         </div>
       </div>
+      <details class="blueprint-details blueprint-setup" open>
+        <summary>Complete Page Setup: Real Definition, HTML Markup &amp; Wiring</summary>
+        <p class="blueprint-setup-note">End-to-end wiring from <code>public/index.html</code>, <code>public/lib/vm-snapshots.js</code>, <code>public/app.js</code>, <code>public/vm-worker.js</code>, and <code>src/worker.ts</code>: the page sends fuel-limited workloads to a module Dedicated Worker that executes a generated 1-page WebAssembly binary and reads/writes raw 64 KiB <code>vm-ckpt-*.bin</code> snapshots via OPFS <code>FileSystemSyncAccessHandle</code>.</p>
+        <pre class="code-view blueprint-code" tabindex="0"><code>&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
+&lt;form id="workload-form"&gt;
+  &lt;select id="input-kind"&gt;&lt;option value="run_steps"&gt;run_steps&lt;/option&gt;&lt;/select&gt;
+  &lt;input id="input-steps" type="number" value="200"&gt;
+  &lt;input id="input-fuel" type="number" value="5000"&gt;
+  &lt;input id="input-offset" type="number" value="0"&gt;
+&lt;/form&gt;
+&lt;tbody id="checkpoint-tbody"&gt;&lt;/tbody&gt;
+&lt;div id="memory-byte-grid" class="byte-grid"&gt;&lt;/div&gt;
+&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
+
+// 2. Concrete Fuel Presets &amp; Checkpoint Binary Format (public/lib/vm-snapshots.js &amp; public/vm-worker.js)
+export const WASM_PAGE_SIZE = 65536;
+export const VM_PRESETS = Object.freeze([
+  Object.freeze({ id: "counter-fill", name: "Counter Fill (200 steps, fuel 5000)", kind: "run_steps", steps: 200, fuelLimit: 5000, offset: 0, expectedOutcome: "completed" }),
+  Object.freeze({ id: "fuel-trap", name: "Fuel-Exhaustion Trap (500 steps, fuel 50)", kind: "run_steps", steps: 500, fuelLimit: 50, offset: 0, expectedOutcome: "trap" }),
+  Object.freeze({ id: "string-patch", name: "String Buffer Patch (offset 0x0100)", kind: "patch_bytes", steps: 24, fuelLimit: 256, offset: 256, payloadText: "VM_STATE:PATCHED_OK_2026", expectedOutcome: "completed" }),
+]);
+// Binary format: raw 65,536-byte WebAssembly.Memory dump in OPFS file `vm-ckpt-001-&lt;tag&gt;.bin` + SHA-256 hashMemoryBytes()
+
+// 3. Host Bootstrap, Dedicated Worker SyncAccessHandle OPFS Checkpoint/Restore &amp; Edge Headers
+const worker = new Worker("/vm-worker.js", { type: "module" });
+worker.postMessage({ requestId: 1, action: "runWorkload", kind: "run_steps", steps: 500, fuelLimit: 50, offset: 0 });
+// public/vm-worker.js — instantiate generated .wasm kernel &amp; persist via SyncAccessHandle:
+const compiled = await WebAssembly.instantiate(buildFuelWasmModule());
+const memory = compiled.instance.exports.memory;
+const rootDir = await navigator.storage.getDirectory();
+const handle = await rootDir.getFileHandle("vm-ckpt-001-clean-base.bin", { create: true });
+const access = await handle.createSyncAccessHandle();
+try {
+  access.truncate(0);
+  access.write(captureMemoryBytes(memory), { at: 0 });
+  access.flush();
+} finally { access.close(); }
+// Restore path: access.read(out, { at: 0 }) -&gt; restoreMemoryBytes(memory, out);
+// src/worker.ts emits CSP `script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:` + GET /api/presets</code></pre>
+      </details>
       <details class="blueprint-details" open>
         <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
         <pre class="code-view blueprint-code" tabindex="0"><code>// public/lib/vm-snapshots.js — exported .wasm kernel + linear memory snapshot helpers
