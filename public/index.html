@@ -468,6 +468,76 @@
       <div id="memory-byte-grid" class="byte-grid" aria-label="256-byte linear memory matrix"></div>
     </section>
 
+    <section class="dev-blueprint" aria-label="Developer code and future of web development blueprint">
+      <div class="blueprint-header">
+        <span class="blueprint-eyebrow">Developer Code &amp; Future of Web Development</span>
+        <h2>What You Actually Write With This Pattern</h2>
+        <p class="blueprint-intro">Replacing unbounded main-thread JavaScript evaluation with a Dedicated Worker WebAssembly instance whose execution fuel traps deterministically and whose linear memory restores from OPFS binary checkpoints.</p>
+      </div>
+      <div class="blueprint-compare">
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-today">Today's pattern (the friction)</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code>// Main-thread eval/Function shares host heap, DOM globals, and has no CPU meter
+const sharedState = { ledger: [100, 200] };
+const fn = new Function("state", untrustedCode);
+
+try {
+  fn(sharedState); // Infinite loop blocks UI; partial writes survive abort
+} catch (err) {
+  // sharedState.ledger remains mutated with no byte-level snapshot
+}</code></pre>
+        </div>
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-future">With this pattern (what you author)</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code>// Dedicated Worker hosts 64 KiB .wasm memory + OPFS SyncAccessHandle checkpoints
+const vm = new Worker("/vm-worker.js", { type: "module" });
+
+vm.postMessage({ requestId: 1, action: "saveCheckpoint", label: "clean-base" });
+vm.postMessage({
+  requestId: 2,
+  action: "runWorkload",
+  kind: "run_steps",
+  steps: 500,
+  fuelLimit: 50, // traps with WebAssembly.RuntimeError (unreachable) at fuel == 0
+});
+// Restore linear memory deterministically from vm-ckpt-001-clean-base.bin
+vm.postMessage({ requestId: 3, action: "restoreCheckpoint", filename: "vm-ckpt-001-clean-base.bin" });</code></pre>
+        </div>
+      </div>
+      <details class="blueprint-details" open>
+        <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
+        <pre class="code-view blueprint-code" tabindex="0"><code>// public/lib/vm-snapshots.js — exported .wasm kernel + linear memory snapshot helpers
+const wasmBytes = buildFuelWasmModule(); // exports: memory (65536 B), run_steps, mutate_cell
+const { instance } = await WebAssembly.instantiate(wasmBytes);
+
+// public/vm-worker.js — fuel-metered execution + OPFS FileSystemSyncAccessHandle I/O
+try {
+  remainingFuel = instance.exports.run_steps(steps, fuelLimit, offset);
+} catch (err) {
+  trapped = err instanceof WebAssembly.RuntimeError; // unreachable on fuel == 0
+}
+const access = await fileHandle.createSyncAccessHandle();
+access.truncate(0);
+access.write(captureMemoryBytes(instance.exports.memory), { at: 0 });
+access.flush();
+access.close();</code></pre>
+      </details>
+      <div class="blueprint-shifts">
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What disappears</span>
+          <p>Main-thread <code>eval()</code> and <code>new Function()</code>, shared mutable JS object heaps across untrusted tasks, and manual ad-hoc cleanup after partial failures.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What becomes explicit</span>
+          <p>Instruction fuel budgets compiled into <code>.wasm</code> bytecode (<code>run_steps(steps, fuelLimit, offset)</code>), deterministic traps, SHA-256 memory digests, and byte-exact OPFS snapshots (<code>vm-ckpt-*.bin</code>).</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">Platform gaps remaining</span>
+          <p>WebAssembly offers no built-in runtime instruction-interrupt timer without guest instrumentation or fuel counters, and cross-origin restricted iframes fall back to an in-Worker <code>Map</code> when OPFS sync handles are blocked.</p>
+        </div>
+      </div>
+    </section>
+
     <section class="panel inspector-panel" aria-labelledby="inspector-heading">
       <div class="panel-header">
         <div>
