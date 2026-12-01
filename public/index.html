@@ -63,6 +63,23 @@
       </p>
     </section>
 
+    <section class="why-callout" aria-label="Why this lab exists and what it is useful for">
+      <div class="why-callout-grid">
+        <div class="why-callout-item">
+          <span class="why-label">Why this exists</span>
+          <p>Untrusted or model-generated loops running on a web page can freeze the UI thread indefinitely or leave corrupted state behind if aborted halfway through.</p>
+        </div>
+        <div class="why-callout-item">
+          <span class="why-label">What it is good for</span>
+          <p>Executing guest code inside a fuel-metered WebAssembly Worker VM backed by byte-exact OPFS memory snapshots that trap cleanly on budget exhaustion and roll back cleanly.</p>
+        </div>
+        <div class="why-callout-item">
+          <span class="why-label">What to try first</span>
+          <p>Click <strong>1. Checkpoint &amp; Run 200 Steps</strong> (Fuel 5000), then click <strong>2. Trigger Fuel Trap (500 / 50)</strong> to observe budget exhaustion and <strong>3. Rollback from OPFS</strong> to restore the pre-trap snapshot.</p>
+        </div>
+      </div>
+    </section>
+
     <section aria-labelledby="concepts-heading">
       <h2 id="concepts-heading" class="visually-hidden">Core Concepts</h2>
       <div class="concept-grid">
