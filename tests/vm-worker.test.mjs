@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 function createFakeOpfsStorage() {
   const files = new Map();
+  const lockedFiles = new Set();
   const rootDir = {
     async getFileHandle(name, opts = {}) {
       if (!files.has(name)) {
@@ -15,6 +16,10 @@ function createFakeOpfsStorage() {
         kind: "file",
         name,
         async createSyncAccessHandle() {
+          if (lockedFiles.has(name)) {
+            throw new DOMException(`Concurrent SyncAccessHandle lock on ${name}`, "NoModificationAllowedError");
+          }
+          lockedFiles.add(name);
           let closed = false;
           return {
             getSize() {
@@ -47,6 +52,7 @@ function createFakeOpfsStorage() {
             flush() {},
             close() {
               closed = true;
+              lockedFiles.delete(name);
             },
           };
         },
@@ -168,6 +174,52 @@ describe("Dedicated VM Worker lifecycle, traps, and OPFS rollback", () => {
         filename: ckptFilename,
       });
       assert.equal(rollbackClean.memHash, cleanHash);
+
+      // Concurrent rapid commands must serialize without OPFS lock errors or memory-map downgrade
+      const responses = [];
+      await new Promise((resolve) => {
+        fakeSelf.postMessage = (msg) => {
+          responses.push(msg);
+          if (responses.length === 4) resolve(null);
+        };
+        fakeSelf.onmessage({ data: { requestId: 20, action: "saveCheckpoint", label: "Race A", tag: "race" } });
+        fakeSelf.onmessage({ data: { requestId: 21, action: "restoreCheckpoint", filename: ckptFilename } });
+        fakeSelf.onmessage({ data: { requestId: 22, action: "inspectMemory", checkpointFilename: ckptFilename } });
+        fakeSelf.onmessage({ data: { requestId: 23, action: "saveCheckpoint", label: "Race B", tag: "race" } });
+      });
+      assert.deepEqual(
+        responses.map((r) => r.requestId),
+        [20, 21, 22, 23]
+      );
+      for (const r of responses) {
+        assert.equal(r.ok, true);
+        assert.equal(r.persistenceMode, "opfs-sync");
+      }
+
+      // Multi-MB scaling benchmark action + host-import stall probe action
+      const benchRes = await runWorkerMessage(fakeSelf, {
+        requestId: 24,
+        action: "benchmarkScaling",
+        sizesMb: [1, 2],
+      });
+      assert.equal(benchRes.ok, true);
+      assert.equal(benchRes.rows.length, 2);
+      assert.equal(benchRes.rows[0].sizeMb, 1);
+      assert.equal(benchRes.rows[0].storeMode, "opfs-sync");
+      assert.equal(benchRes.rows[1].sizeMb, 2);
+
+      const hostProbeRes = await runWorkerMessage(fakeSelf, {
+        requestId: 25,
+        action: "runHostImportProbe",
+        steps: 10,
+        fuelLimit: 3,
+        stallMs: 15,
+        infiniteStall: false,
+      });
+      assert.equal(hostProbeRes.ok, true);
+      assert.equal(hostProbeRes.probe.trapped, true);
+      assert.equal(hostProbeRes.probe.hostCalls, 4);
+      assert.ok(hostProbeRes.probe.observedHostStallMs >= 10);
     } finally {
       if (prevSelf === undefined) {
         delete globalThis.self;

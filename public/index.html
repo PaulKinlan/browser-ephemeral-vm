@@ -283,6 +283,67 @@
       <div id="memory-byte-grid" class="byte-grid" aria-label="256-byte linear memory matrix"></div>
     </section>
 
+    <section class="panel falsify-panel" aria-labelledby="falsify-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="falsify-heading">Falsification Lab: Multi-MB Memory Scaling &amp; Host-Import Stall vs. <code>worker.terminate()</code></h2>
+          <p class="panel-subtitle">
+            Directly tests both halves of the falsification signal: (1) full linear-memory OPFS checkpoint latency at
+            1 MiB, 8 MiB, and 32 MiB vs. 64 KiB dirty-page writes, and (2) a real Wasm <code>env.host_tick()</code>
+            synchronous stall that blocks fuel checks vs. <code>worker.terminate()</code> + cold respawn.
+          </p>
+        </div>
+      </div>
+
+      <div class="falsify-grid">
+        <div class="falsify-card">
+          <div class="controls-header">
+            <h3>1. Multi-MB Linear Memory Scaling (1 / 8 / 32 MiB)</h3>
+            <button type="button" id="btn-run-scaling-bench" class="btn btn-primary btn-compact">Run 1 / 8 / 32 MiB Benchmark</button>
+          </div>
+          <p class="hint-text">
+            Allocates real <code>WebAssembly.Memory</code> instances (16, 128, 512 pages), writes full snapshots via
+            OPFS <code>SyncAccessHandle</code> (or fallback), restores them, and compares against a 64 KiB dirty-page write.
+          </p>
+          <div class="table-wrap">
+            <table class="ckpt-table">
+              <thead>
+                <tr>
+                  <th scope="col">Memory Size</th>
+                  <th scope="col">Store</th>
+                  <th scope="col">Full Write</th>
+                  <th scope="col">Full Restore</th>
+                  <th scope="col">64 KiB Dirty Page</th>
+                  <th scope="col">Write MB/s</th>
+                </tr>
+              </thead>
+              <tbody id="scaling-bench-tbody">
+                <tr>
+                  <td colspan="6" class="empty-cell">Click Run 1 / 8 / 32 MiB Benchmark to measure live OPFS scaling latency.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="falsify-card">
+          <div class="controls-header">
+            <h3>2. Host-Import Stall vs. <code>worker.terminate()</code></h3>
+            <div class="row-actions">
+              <button type="button" id="btn-host-stall-probe" class="btn btn-secondary btn-compact">Run 120 ms Host Stall Probe</button>
+              <button type="button" id="btn-terminate-compare" class="btn btn-danger btn-compact">Uninterruptible Stall -&gt; worker.terminate()</button>
+            </div>
+          </div>
+          <p class="hint-text">
+            Compiles a <code>.wasm</code> module importing <code>env.host_tick(i32)</code>. Because Wasm fuel only
+            decrements inside guest loops, a synchronous stall inside a host import blocks the thread until the host
+            returns or the main thread calls <code>worker.terminate()</code> and respawns a cold Worker.
+          </p>
+          <pre tabindex="0" class="code-view"><code id="code-host-stall-output" data-lang="json">Run a host-import stall probe or terminate comparison above to compare in-Wasm fuel-trap latency vs. worker.terminate() + cold respawn.</code></pre>
+        </div>
+      </div>
+    </section>
+
     <section class="panel inspector-panel" aria-labelledby="inspector-heading">
       <div class="panel-header">
         <div>
@@ -389,124 +450,74 @@
         </p>
       </div>
 
-      <figure class="diagram-figure">
-        <svg
-          class="arch-svg"
-          viewBox="0 0 960 220"
-          role="img"
-          aria-labelledby="arch-svg-title arch-svg-desc"
-        >
-          <title id="arch-svg-title">Browser Ephemeral VM Runtime Flow</title>
-          <desc id="arch-svg-desc">
-            Four-stage pipeline: Host Tab UI sends commands via postMessage to the Dedicated VM Worker,
-            which executes the fuel-metered .wasm module and persists or restores 64 KiB snapshots via OPFS
-            and byte-diff comparison.
-          </desc>
+      <figure class="diagram-card" aria-labelledby="arch-title">
+        <div class="arch-head">
+          <span class="arch-kicker">Architecture</span>
+          <span id="arch-title" class="arch-heading">Dedicated Worker isolation, fuel-metered Wasm &amp; OPFS rollback pipeline</span>
+        </div>
 
-          <defs>
-            <marker
-              id="arrow-ink"
-              viewBox="0 0 10 10"
-              refX="8"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#161614" />
-            </marker>
-            <marker
-              id="arrow-accent"
-              viewBox="0 0 10 10"
-              refX="8"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8" />
-            </marker>
-            <marker
-              id="arrow-ok"
-              viewBox="0 0 10 10"
-              refX="8"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#166534" />
-            </marker>
-          </defs>
+        <div class="arch-origin-zone">
+          <div class="arch-zone-label">Inside Browser Tab · Serialized Worker Queue + Binary Snapshots</div>
+          <div class="arch-flow arch-flow-4">
+            <section class="arch-node arch-node-client" aria-label="Host tab UI">
+              <span class="arch-node-tag">1. Host Tab</span>
+              <h3 class="arch-node-title">Main Thread Controller</h3>
+              <code class="arch-code-pill">CSP: script-src 'self' 'wasm-unsafe-eval'</code>
+              <ul class="arch-bullets">
+                <li>Fetches <code>GET /api/presets</code></li>
+                <li>Never blocked by guest loop or host-import stall</li>
+                <li>Can preempt stalled Workers via <code>worker.terminate()</code></li>
+              </ul>
+            </section>
 
-          <!-- Stage 1: Host Tab -->
-          <rect x="14" y="24" width="196" height="148" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5" />
-          <rect x="14" y="24" width="196" height="28" rx="6" fill="#faf8f4" stroke="#e4dfd3" stroke-width="1" />
-          <text x="26" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#1d4ed8">1. HOST TAB (UI)</text>
-          <text x="26" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">Main Thread</text>
-          <text x="26" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Preset fetch (/api/presets)</text>
-          <text x="26" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Pure DOM node rendering</text>
-          <text x="26" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Never blocked by guest loop</text>
-          <text x="26" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#161614">CSP: wasm-unsafe-eval</text>
+            <div class="arch-connector" aria-hidden="true">
+              <span class="arch-edge-label">postMsg</span>
+              <svg class="arch-arrow" viewBox="0 0 24 24" width="20" height="20" fill="none">
+                <path d="M12 4v14m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
 
-          <!-- Arrow 1 -> 2 -->
-          <line x1="212" y1="88" x2="256" y2="88" stroke="#161614" stroke-width="1.5" marker-end="url(#arrow-ink)" />
-          <text x="234" y="78" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#57534e">postMsg</text>
+            <section class="arch-node arch-node-broker" aria-label="Dedicated VM Worker">
+              <span class="arch-node-tag">2. Worker Queue</span>
+              <h3 class="arch-node-title">Dedicated Worker <code class="arch-inline-file">public/vm-worker.js</code></h3>
+              <code class="arch-code-pill">runSerialized() -&gt; try { run_steps } catch (e)</code>
+              <ul class="arch-bullets">
+                <li>Serializes commands to prevent OPFS lock races</li>
+                <li>Catches <code>WebAssembly.RuntimeError</code> traps &amp; hashes SHA-256</li>
+              </ul>
+            </section>
 
-          <!-- Stage 2: Dedicated VM Worker -->
-          <rect x="260" y="24" width="210" height="148" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5" />
-          <rect x="260" y="24" width="210" height="28" rx="6" fill="#faf8f4" stroke="#e4dfd3" stroke-width="1" />
-          <text x="272" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#1d4ed8">2. DEDICATED WORKER</text>
-          <text x="272" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">public/vm-worker.js</text>
-          <text x="272" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Off-thread isolation boundary</text>
-          <text x="272" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Catches RuntimeError traps</text>
-          <text x="272" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• Computes SHA-256 memHash</text>
-          <text x="272" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#161614">try { run_steps } catch (e)</text>
+            <div class="arch-connector" aria-hidden="true">
+              <span class="arch-edge-label">exec</span>
+              <svg class="arch-arrow" viewBox="0 0 24 24" width="20" height="20" fill="none">
+                <path d="M12 4v14m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
 
-          <!-- Arrow 2 -> 3 -->
-          <line x1="472" y1="88" x2="516" y2="88" stroke="#1d4ed8" stroke-width="1.5" marker-end="url(#arrow-accent)" />
-          <text x="494" y="78" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#1d4ed8">exec</text>
+            <div class="arch-outcomes" aria-label="Wasm kernel and OPFS rollback">
+              <section class="arch-node arch-node-deny" aria-label="Fuel-metered Wasm kernel">
+                <span class="arch-status arch-status-deny">3. .WASM + Fuel</span>
+                <h3 class="arch-node-title">Linear Memory Kernel</h3>
+                <code class="arch-code-pill arch-code-deny">fuel &lt;= 0 -&gt; unreachable trap</code>
+                <p class="arch-note">1-page 64 KiB VM kernel plus 1–32 MiB scaling benchmark &amp; <code>env.host_tick()</code> stall probe.</p>
+              </section>
 
-          <!-- Stage 3: .wasm + Fuel Meter -->
-          <rect x="520" y="24" width="206" height="148" rx="6" fill="#ffffff" stroke="#1d4ed8" stroke-width="1.5" />
-          <rect x="520" y="24" width="206" height="28" rx="6" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1" />
-          <text x="532" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#1d4ed8">3. .WASM + FUEL METER</text>
-          <text x="532" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">1-Page Linear Memory</text>
-          <text x="532" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• memory: 1 page (65,536 B)</text>
-          <text x="532" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• run_steps(n, fuel, offset)</text>
-          <text x="532" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#991b1b">• fuel &lt;= 0 → unreachable</text>
-          <text x="532" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#161614">mutate_cell(offset, byte)</text>
+              <section class="arch-node arch-node-allow" aria-label="OPFS snapshots and rollback">
+                <span class="arch-status arch-status-allow">4. OPFS Rollback</span>
+                <h3 class="arch-node-title">Binary Snapshots</h3>
+                <code class="arch-code-pill arch-code-allow">vm-ckpt-*.bin (SyncAccessHandle)</code>
+                <div class="arch-chip-row">
+                  <span class="arch-chip">computeMemoryDiff()</span>
+                  <span class="arch-chip">restoreMemoryBytes()</span>
+                  <span class="arch-chip">Map fallback in iframes</span>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
 
-          <!-- Arrow 3 -> 4 -->
-          <line x1="728" y1="88" x2="764" y2="88" stroke="#166534" stroke-width="1.5" marker-end="url(#arrow-ok)" />
-          <text x="746" y="78" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#166534">sync</text>
-
-          <!-- Stage 4: OPFS Checkpoint + Byte Diff -->
-          <rect x="768" y="24" width="178" height="148" rx="6" fill="#ffffff" stroke="#166534" stroke-width="1.5" />
-          <rect x="768" y="24" width="178" height="28" rx="6" fill="#f0fdf4" stroke="#bbf7d0" stroke-width="1" />
-          <text x="780" y="42" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="#166534">4. OPFS + BYTE DIFF</text>
-          <text x="780" y="72" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#161614">Binary Snapshots</text>
-          <text x="780" y="92" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• vm-ckpt-*.bin (64 KiB)</text>
-          <text x="780" y="110" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• computeMemoryDiff()</text>
-          <text x="780" y="128" font-family="Inter, sans-serif" font-size="11.5" fill="#57534e">• restoreMemoryBytes()</text>
-          <text x="780" y="156" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#166534">Map fallback in iframes</text>
-
-          <!-- Bottom Rollback Return Path -->
-          <path
-            d="M 857 174 L 857 198 L 623 198 L 623 176"
-            fill="none"
-            stroke="#166534"
-            stroke-width="1.5"
-            stroke-dasharray="4 3"
-            marker-end="url(#arrow-ok)"
-          />
-          <text x="740" y="213" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#166534">
-            rollback: restore exact pre-trap bytes into WebAssembly.Memory
-          </text>
-        </svg>
         <figcaption>
-          Figure 1: Dedicated Worker execution isolates fuel-metered WebAssembly traps from the host tab
-          and persists 64 KiB binary checkpoints in OPFS for deterministic byte rollback.
+          Figure 1: Dedicated Worker execution serializes commands, isolates fuel-metered WebAssembly traps from the host tab, and persists binary checkpoints in OPFS for deterministic byte-level rollback.
         </figcaption>
       </figure>
     </section>

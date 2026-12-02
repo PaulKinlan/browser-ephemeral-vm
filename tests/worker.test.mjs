@@ -122,4 +122,16 @@ describe("Cloudflare Edge Worker HTTP routing and security headers", () => {
     assert.equal(res.status, 405);
     assert.equal(res.headers.get("allow"), "GET, HEAD");
   });
+
+  it("uses responsive @container arch-diagram without SVG text and exposes scaling + host stall falsification controls", () => {
+    const html = fs.readFileSync(path.join(root, "public/index.html"), "utf8");
+    const css = fs.readFileSync(path.join(root, "public/styles.css"), "utf8");
+    assert.match(html, /class="diagram-card"/);
+    assert.equal(/<svg[\s\S]*?<text\b/i.test(html), false, "index.html must not contain <text> inside <svg>");
+    assert.match(html, /id="btn-run-scaling-bench"/);
+    assert.match(html, /id="btn-host-stall-probe"/);
+    assert.match(html, /id="btn-terminate-compare"/);
+    assert.match(css, /container:\s*arch-diagram\s*\/\s*inline-size/);
+    assert.match(css, /prefers-color-scheme:\s*dark/);
+  });
 });

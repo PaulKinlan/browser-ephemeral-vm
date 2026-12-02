@@ -57,6 +57,7 @@ export interface WasmKernelDescription {
 }
 
 export function buildFuelWasmModule(): Uint8Array;
+export function buildHostImportWasmModule(): Uint8Array;
 export function captureMemoryBytes(
   memory: WebAssembly.Memory | { buffer: ArrayBufferLike } | Uint8Array
 ): Uint8Array;

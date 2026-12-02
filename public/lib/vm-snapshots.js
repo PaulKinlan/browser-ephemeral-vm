@@ -229,6 +229,99 @@ export function buildFuelWasmModule() {
 }
 
 /**
+ * Generates a valid WebAssembly module importing `env.host_tick(i32) -> i32`
+ * and exporting `run_with_host(steps, fuel_limit) -> i32`.
+ * Calls `host_tick(i)` inside the loop before decrementing fuel so the lab can
+ * empirically demonstrate that synchronous host-import stalls cannot be
+ * preempted by in-Wasm fuel checks (requiring Worker.terminate()).
+ * @returns {Uint8Array}
+ */
+export function buildHostImportWasmModule() {
+  const magicAndVersion = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+  // Type 0: (i32) -> (i32)  [env.host_tick]
+  // Type 1: (i32, i32) -> (i32) [run_with_host]
+  const typeSection = encodeSection(1, [
+    0x02,
+    0x60, 0x01, 0x7f, 0x01, 0x7f,
+    0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,
+  ]);
+
+  // Section 2: Import section (func 0: env.host_tick -> type 0)
+  const importSection = encodeSection(2, [
+    0x01,
+    ...encodeName("env"),
+    ...encodeName("host_tick"),
+    0x00, // kind: func
+    0x00, // type index 0
+  ]);
+
+  // Section 3: Function section (func 1 -> type 1)
+  const functionSection = encodeSection(3, [0x01, 0x01]);
+
+  // Section 7: Export section (run_with_host -> func 1)
+  const exportSection = encodeSection(7, [
+    0x01,
+    ...encodeName("run_with_host"), 0x00, 0x01,
+  ]);
+
+  // Function 1: run_with_host(steps=$0, fuel=$1) -> i32
+  // Local: $2 = i (i32)
+  const runWithHostBody = [
+    0x01, 0x01, 0x7f, // 1 local: $2 = i
+    0x02, 0x40, // block $exit
+      0x03, 0x40, // loop $step
+        0x20, 0x02, // local.get $i
+        0x20, 0x00, // local.get $steps
+        0x4e, // i32.ge_s
+        0x0d, 0x01, // br_if 1 ($exit)
+
+        // Invoke host import BEFORE checking fuel to test host-import stall behavior
+        0x20, 0x02, // local.get $i
+        0x10, 0x00, // call 0 (env.host_tick)
+        0x1a, // drop
+
+        0x20, 0x01, // local.get $fuel
+        0x41, 0x00, // i32.const 0
+        0x4c, // i32.le_s
+        0x04, 0x40, // if
+          0x00, // unreachable
+        0x0b, // end if
+
+        0x20, 0x01, // local.get $fuel
+        0x41, 0x01, // i32.const 1
+        0x6b, // i32.sub
+        0x21, 0x01, // local.set $fuel
+
+        0x20, 0x02, // local.get $i
+        0x41, 0x01, // i32.const 1
+        0x6a, // i32.add
+        0x21, 0x02, // local.set $i
+
+        0x0c, 0x00, // br 0 ($step)
+      0x0b, // end loop
+    0x0b, // end block
+    0x20, 0x01, // local.get $fuel
+    0x0b, // end func
+  ];
+
+  const codeSection = encodeSection(10, [
+    0x01,
+    ...encodeU32(runWithHostBody.length),
+    ...runWithHostBody,
+  ]);
+
+  return new Uint8Array([
+    ...magicAndVersion,
+    ...typeSection,
+    ...importSection,
+    ...functionSection,
+    ...exportSection,
+    ...codeSection,
+  ]);
+}
+
+/**
  * Extracts raw bytes from a WebAssembly.Memory or buffer-like source.
  * @param {WebAssembly.Memory | { buffer: ArrayBufferLike } | Uint8Array} memory
  * @returns {Uint8Array}

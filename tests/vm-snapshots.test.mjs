@@ -4,6 +4,7 @@ import {
   WASM_PAGE_SIZE,
   VM_PRESETS,
   buildFuelWasmModule,
+  buildHostImportWasmModule,
   captureMemoryBytes,
   computeMemoryDiff,
   restoreMemoryBytes,
@@ -142,5 +143,29 @@ describe("fuel-metered Wasm kernel and snapshot diff library", () => {
     const hexDump = formatMemoryHexWindow(bytes, patch.offset, 32);
     assert.ok(hexDump.includes("0100"));
     assert.ok(hexDump.includes("VM_STATE:PATCHED"));
+  });
+
+  it("buildHostImportWasmModule invokes env.host_tick before fuel check and traps on fuel exhaustion", async () => {
+    const wasmBytes = buildHostImportWasmModule();
+    assert.equal(WebAssembly.validate(wasmBytes), true);
+    let tickCount = 0;
+    const { instance } = await WebAssembly.instantiate(wasmBytes, {
+      env: {
+        host_tick(iter) {
+          tickCount += 1;
+          return iter;
+        },
+      },
+    });
+    const runWithHost = /** @type {(steps: number, fuel: number) => number} */ (
+      instance.exports.run_with_host
+    );
+    assert.equal(runWithHost(3, 10), 7);
+    assert.equal(tickCount, 3);
+
+    tickCount = 0;
+    assert.throws(() => runWithHost(10, 2), WebAssembly.RuntimeError);
+    // Called on iter 0 (fuel 2->1), iter 1 (fuel 1->0), and iter 2 before fuel<=0 traps -> 3 calls!
+    assert.equal(tickCount, 3);
   });
 });

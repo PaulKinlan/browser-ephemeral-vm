@@ -1,20 +1,49 @@
 import { VM_PRESETS, toHex } from "./lib/vm-snapshots.js";
 import { highlightElement } from "./lib/syntax-highlight.js";
 
+const isEmbedMode = new URLSearchParams(window.location.search).get("embed") === "1";
+if (isEmbedMode) {
+  document.documentElement.dataset.embed = "1";
+}
+
+if (window.parent !== window || isEmbedMode) {
+  let lastPostedHeight = 0;
+  let heightRaf = 0;
+  const postHeight = () => {
+    heightRaf = 0;
+    const height = Math.ceil(document.documentElement.scrollHeight);
+    if (Math.abs(height - lastPostedHeight) >= 4) {
+      lastPostedHeight = height;
+      window.parent.postMessage({ type: "aifocus:lab-height", height }, "*");
+    }
+  };
+  const scheduleHeightPost = () => {
+    if (!heightRaf) {
+      heightRaf = window.requestAnimationFrame(postHeight);
+    }
+  };
+  if (typeof ResizeObserver === "function" && document.body) {
+    const observer = new ResizeObserver(scheduleHeightPost);
+    observer.observe(document.body);
+  }
+  window.addEventListener("load", scheduleHeightPost);
+  scheduleHeightPost();
+}
+
 /**
  * Host tab controller for browser-ephemeral-vm.
  * Communicates with /vm-worker.js via postMessage and fetches presets from /api/presets.
  * Builds all DOM nodes purely via createElement/textContent/DocumentFragment.
  */
 
-const worker = new Worker("/vm-worker.js", { type: "module" });
+let worker = new Worker("/vm-worker.js", { type: "module" });
 let nextRequestId = 1;
 const pendingRequests = new Map();
 
 const state = {
   presets: [...VM_PRESETS],
   activeCheckpointFilename: null,
-  lastCleanStep1Filename: null,
+  lastRollbackTargetFilename: null,
   checkpoints: [],
   windowStart: 0,
   lastChangedOffsets: new Set(),
@@ -64,6 +93,11 @@ const els = {
   step1Status: /** @type {HTMLElement} */ (document.getElementById("step-1-status")),
   step2Status: /** @type {HTMLElement} */ (document.getElementById("step-2-status")),
   step3Status: /** @type {HTMLElement} */ (document.getElementById("step-3-status")),
+  btnRunScalingBench: /** @type {HTMLButtonElement | null} */ (document.getElementById("btn-run-scaling-bench")),
+  scalingBenchTbody: /** @type {HTMLElement | null} */ (document.getElementById("scaling-bench-tbody")),
+  btnHostStallProbe: /** @type {HTMLButtonElement | null} */ (document.getElementById("btn-host-stall-probe")),
+  btnTerminateCompare: /** @type {HTMLButtonElement | null} */ (document.getElementById("btn-terminate-compare")),
+  codeHostStallOutput: /** @type {HTMLElement | null} */ (document.getElementById("code-host-stall-output")),
 };
 
 /**
@@ -131,30 +165,43 @@ function callWorker(action, params = {}) {
   });
 }
 
-worker.addEventListener("message", (event) => {
-  const data = event.data ?? {};
-  const { requestId, action } = data;
-  appendWireLog("WORKER -> HOST", action || "event", {
-    ok: data.ok,
-    trapped: data.trapped ?? false,
-    elapsedMs: data.elapsedMs,
-    memHash: typeof data.memHash === "string" ? data.memHash.slice(0, 16) : undefined,
-    persistenceMode: data.persistenceMode,
-    totalDelta: data.diff?.totalDelta,
-    error: data.errorMessage ?? undefined,
+function attachWorkerHandlers(targetWorker) {
+  targetWorker.addEventListener("message", (event) => {
+    const data = event.data ?? {};
+    const { requestId, action } = data;
+    appendWireLog("WORKER -> HOST", action || "event", {
+      ok: data.ok,
+      trapped: data.trapped ?? false,
+      elapsedMs: data.elapsedMs,
+      memHash: typeof data.memHash === "string" ? data.memHash.slice(0, 16) : undefined,
+      persistenceMode: data.persistenceMode,
+      totalDelta: data.diff?.totalDelta,
+      error: data.errorMessage ?? undefined,
+    });
+
+    if (pendingRequests.has(requestId)) {
+      const { resolve } = pendingRequests.get(requestId);
+      pendingRequests.delete(requestId);
+      resolve(data);
+    }
   });
 
-  if (pendingRequests.has(requestId)) {
-    const { resolve } = pendingRequests.get(requestId);
-    pendingRequests.delete(requestId);
-    resolve(data);
-  }
-});
+  targetWorker.addEventListener("error", (event) => {
+    setStatus("WORKER ERROR", "trap");
+    appendWireLog("WORKER ERROR", "uncaught", event.message || "Worker crashed");
+    for (const [reqId, entry] of pendingRequests.entries()) {
+      pendingRequests.delete(reqId);
+      entry.reject(new Error(event.message || "Dedicated Worker crashed"));
+    }
+    try {
+      targetWorker.terminate();
+    } catch {}
+    worker = new Worker("/vm-worker.js", { type: "module" });
+    attachWorkerHandlers(worker);
+  });
+}
 
-worker.addEventListener("error", (event) => {
-  setStatus("WORKER ERROR", "trap");
-  appendWireLog("WORKER ERROR", "uncaught", event.message);
-});
+attachWorkerHandlers(worker);
 
 /**
  * Updates the top status badge.
@@ -262,8 +309,8 @@ function renderCheckpointsTable(checkpoints) {
       if (state.activeCheckpointFilename === ckpt.filename) {
         state.activeCheckpointFilename = null;
       }
-      if (state.lastCleanStep1Filename === ckpt.filename) {
-        state.lastCleanStep1Filename = null;
+      if (state.lastRollbackTargetFilename === ckpt.filename) {
+        state.lastRollbackTargetFilename = null;
       }
       const res = await callWorker("deleteCheckpoint", { filename: ckpt.filename });
       applyWorkerSnapshotUpdate(res);
@@ -470,8 +517,7 @@ async function handleSaveCheckpoint(label, tag) {
   if (res.ok && res.checkpoint) {
     state.activeCheckpointFilename = res.checkpoint.filename;
     setStatus(`SAVED ${res.checkpoint.filename}`, "ok");
-    const inspected = await callWorker("inspectMemory", {});
-    applyWorkerSnapshotUpdate(inspected);
+    applyWorkerSnapshotUpdate(res);
     return res.checkpoint;
   }
   setStatus("CHECKPOINT ERROR", "trap");
@@ -505,7 +551,7 @@ async function runTryStep1() {
   await callWorker("resetVm", {});
   const ckpt = await handleSaveCheckpoint("Clean Pre-Run Baseline", "clean-step1");
   if (ckpt) {
-    state.lastCleanStep1Filename = ckpt.filename;
+    state.lastRollbackTargetFilename = ckpt.filename;
   }
   els.inputKind.value = "run_steps";
   els.inputSteps.value = "200";
@@ -535,7 +581,7 @@ async function runTryStep2() {
   els.selectWindow.value = "0";
   const ckpt = await handleSaveCheckpoint("Pre-Trap Snapshot", "pre-trap");
   if (ckpt) {
-    state.lastCleanStep1Filename = ckpt.filename;
+    state.lastRollbackTargetFilename = ckpt.filename;
   }
   els.inputKind.value = "run_steps";
   els.inputSteps.value = "500";
@@ -562,14 +608,14 @@ async function runTryStep2() {
  */
 async function runTryStep3() {
   const target =
-    state.lastCleanStep1Filename ||
+    state.lastRollbackTargetFilename ||
     state.activeCheckpointFilename ||
     state.checkpoints[0]?.filename;
   if (!target) {
     await runTryStep2();
   }
   const restoreTarget =
-    state.lastCleanStep1Filename ||
+    state.lastRollbackTargetFilename ||
     state.activeCheckpointFilename ||
     state.checkpoints[0]?.filename;
   if (!restoreTarget) return;
@@ -578,6 +624,131 @@ async function runTryStep3() {
   if (restoreRes.ok) {
     els.tryStep3.setAttribute("data-done", "true");
     els.step3Status.textContent = `0 B delta · ${restoreRes.elapsedMs?.toFixed(2)} ms`;
+  }
+}
+
+async function runMultiMbScalingBenchmark() {
+  if (!els.btnRunScalingBench || !els.scalingBenchTbody) return;
+  els.btnRunScalingBench.disabled = true;
+  setStatus("BENCHMARKING 1 / 8 / 32 MiB…", "warn");
+  try {
+    const res = await callWorker("benchmarkScaling", { sizesMb: [1, 8, 32] });
+    if (!res.ok || !Array.isArray(res.rows)) {
+      setStatus("BENCHMARK ERROR", "trap");
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const row of res.rows) {
+      const tr = document.createElement("tr");
+      const cells = [
+        `${row.sizeMb} MiB (${row.pages} pages)`,
+        row.storeMode,
+        `${row.fullWriteMs.toFixed(2)} ms`,
+        `${row.fullReadMs.toFixed(2)} ms`,
+        `${row.dirtyPageWriteMs.toFixed(2)} ms`,
+        `${row.throughputMbPerSec} MB/s`,
+      ];
+      for (const text of cells) {
+        const td = document.createElement("td");
+        const code = document.createElement("code");
+        code.textContent = text;
+        td.appendChild(code);
+        tr.appendChild(td);
+      }
+      fragment.appendChild(tr);
+    }
+    els.scalingBenchTbody.replaceChildren(fragment);
+    setStatus(`BENCHMARK COMPLETE (${res.elapsedMs?.toFixed(1)} ms)`, "ok");
+  } finally {
+    els.btnRunScalingBench.disabled = false;
+  }
+}
+
+async function runBoundedHostImportStallProbe() {
+  if (!els.btnHostStallProbe || !els.codeHostStallOutput) return;
+  els.btnHostStallProbe.disabled = true;
+  setStatus("RUNNING HOST-IMPORT STALL…", "warn");
+  try {
+    const fuelTrapRes = await callWorker("runWorkload", {
+      kind: "run_steps",
+      steps: 500,
+      fuelLimit: 50,
+      offset: 0,
+    });
+    const stallRes = await callWorker("runHostImportProbe", {
+      steps: 20,
+      fuelLimit: 5,
+      stallMs: 120,
+      infiniteStall: false,
+    });
+    const report = {
+      probe: "bounded-host-import-stall",
+      inWasmFuelTrapElapsedMs: fuelTrapRes.elapsedMs,
+      hostImportProbe: stallRes.probe,
+      observation:
+        "env.host_tick(0) blocked the Worker synchronously for ~120 ms BEFORE the Wasm fuel check could decrement or trap. Only after the host import returned did subsequent iterations exhaust fuel and throw WebAssembly.RuntimeError.",
+    };
+    highlightElement(els.codeHostStallOutput, JSON.stringify(report, null, 2), "json");
+    setStatus("HOST STALL PROBED", "ok");
+  } finally {
+    els.btnHostStallProbe.disabled = false;
+  }
+}
+
+async function runWorkerTerminateComparison() {
+  if (!els.btnTerminateCompare || !els.codeHostStallOutput) return;
+  els.btnTerminateCompare.disabled = true;
+  setStatus("STALLING DISPOSABLE WORKER…", "warn");
+  try {
+    const fuelTrapRes = await callWorker("runWorkload", {
+      kind: "run_steps",
+      steps: 500,
+      fuelLimit: 50,
+      offset: 0,
+    });
+
+    const disposable = new Worker("/vm-worker.js", { type: "module" });
+    await new Promise((resolve) => {
+      disposable.onmessage = () => resolve(null);
+      disposable.postMessage({ requestId: 9001, action: "init" });
+    });
+
+    const stallStart = performance.now();
+    disposable.postMessage({
+      requestId: 9002,
+      action: "runHostImportProbe",
+      steps: 10,
+      fuelLimit: 5,
+      infiniteStall: true,
+    });
+
+    const watchdogMs = 150;
+    await new Promise((resolve) => setTimeout(resolve, watchdogMs));
+
+    const killStart = performance.now();
+    disposable.terminate();
+    const freshWorker = new Worker("/vm-worker.js", { type: "module" });
+    await new Promise((resolve) => {
+      freshWorker.onmessage = () => resolve(null);
+      freshWorker.postMessage({ requestId: 9003, action: "init" });
+    });
+    const terminateAndRespawnMs = Number((performance.now() - killStart).toFixed(2));
+    const totalWallMs = Number((performance.now() - stallStart).toFixed(2));
+    freshWorker.terminate();
+
+    const report = {
+      probe: "uninterruptible-host-stall-vs-worker-terminate",
+      inWasmFuelTrapMs: fuelTrapRes.elapsedMs,
+      watchdogTriggerMs: watchdogMs,
+      terminateAndColdRespawnMs: terminateAndRespawnMs,
+      totalRecoveryWallMs: totalWallMs,
+      observation:
+        "Fuel metering halts pure-Wasm loops in sub-millisecond time without losing Worker state. When a synchronous host import stalls indefinitely, in-Wasm fuel checks cannot fire; the host watchdog must call worker.terminate() and pay the cold Worker respawn cost.",
+    };
+    highlightElement(els.codeHostStallOutput, JSON.stringify(report, null, 2), "json");
+    setStatus(`TERMINATED + RESPAWNED (${terminateAndRespawnMs} ms)`, "ok");
+  } finally {
+    els.btnTerminateCompare.disabled = false;
   }
 }
 
@@ -681,6 +852,15 @@ els.btnZeroMem.addEventListener("click", async () => {
 els.btnTry1.addEventListener("click", runTryStep1);
 els.btnTry2.addEventListener("click", runTryStep2);
 els.btnTry3.addEventListener("click", runTryStep3);
+els.btnRunScalingBench?.addEventListener("click", () => {
+  void runMultiMbScalingBenchmark();
+});
+els.btnHostStallProbe?.addEventListener("click", () => {
+  void runBoundedHostImportStallProbe();
+});
+els.btnTerminateCompare?.addEventListener("click", () => {
+  void runWorkerTerminateComparison();
+});
 
 els.btnResetWalkthrough.addEventListener("click", async () => {
   els.tryStep1.removeAttribute("data-done");
