@@ -53,26 +53,26 @@
 
   <main id="main-content" tabindex="-1" class="container page-stack">
     <section class="hero">
-      <p class="eyebrow">Edge-Served Browser Sandbox Prototype · 1-Page Wasm VM (64 KiB)</p>
+      <p class="eyebrow">Bounded In-Browser Execution · Fuel-Metered WebAssembly + OPFS Snapshots</p>
       <h1>Ephemeral Fuel-Metered WebAssembly VM with OPFS Snapshot Rollback</h1>
       <p class="lede">
-        <strong>Problem &amp; Hypothesis:</strong> Unbounded guest loops can lock up a browser tab, and aborting mid-run leaves half-mutated state behind. Fuel-metered <code>.wasm</code> linear memory paired with binary Origin Private File System (OPFS) checkpoints provides sub-millisecond deterministic halt via <code>WebAssembly.RuntimeError</code> and byte-exact rollback inside a standard browser tab.
+        When a web app runs user-written or AI-generated code directly in a browser tab, an infinite loop can freeze the page and an abrupt crash leaves half-edited data behind. This lab runs a step-budgeted <a href="https://developer.mozilla.org/en-US/docs/WebAssembly" target="_blank" rel="noopener noreferrer">WebAssembly</a> VM inside a background <a href="https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API" target="_blank" rel="noopener noreferrer">Dedicated Worker</a> with binary <a href="https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system" target="_blank" rel="noopener noreferrer">OPFS</a> checkpoints—testing deterministic traps, exact byte-for-byte rollback, multi-megabyte snapshot limits, and forced termination via <code>worker.terminate()</code>.
       </p>
     </section>
 
-    <section class="why-callout" aria-label="Falsifiable hypothesis signals and starting steps">
+    <section class="why-callout" aria-label="Why this matters, what it opens up, and how the tests work">
       <div class="why-callout-grid">
         <div class="why-callout-item">
-          <span class="why-label">Confirm signal</span>
-          <p>Runaway loops trap via <code>WebAssembly.RuntimeError</code> at the exact fuel limit, and rolling back to a pre-run OPFS checkpoint leaves zero residual mutated bytes in the hex diff.</p>
+          <span class="why-label">Why this matters</span>
+          <p>JavaScript has no built-in instruction counter to halt runaway code cleanly or undo partial writes to shared objects. Moving untrusted compute into a metered <a href="https://developer.mozilla.org/en-US/docs/WebAssembly/JavaScript_interface/Memory" target="_blank" rel="noopener noreferrer"><code>WebAssembly.Memory</code></a> page gives you a hard step budget and a single byte array you can snapshot and restore.</p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">Falsify signal</span>
-          <p>Checkpoint serialization to OPFS exceeds acceptable turn latency on larger linear memories, or host-import calls stall before the fuel counter decrements.</p>
+          <span class="why-label">What this opens up</span>
+          <p>Throwaway local sandboxes for generated data transforms, user formulas, and speculative agent edits right inside a browser tab—checkpointing state before a run, halting runaway loops in under a millisecond, and rolling failed experiments back cleanly without renting server containers.</p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">What to try first</span>
-          <p>Click <strong>1. Checkpoint &amp; Run 200 Steps</strong> (Fuel 5000), then click <strong>2. Trigger Fuel Trap (500 / 50)</strong> to observe budget exhaustion and <strong>3. Rollback from OPFS</strong> to restore the pre-trap snapshot.</p>
+          <span class="why-label">How the tests work</span>
+          <p>Run <strong>Steps 1–3</strong> below to save a clean OPFS checkpoint, trigger a fuel trap at step 50 of 500, and roll memory back to zero diff bytes. Then compile custom micro-WAT bytecode or run the <strong>Falsification Lab</strong> to measure 1–32 MiB snapshot latency and blocking host-import stalls.</p>
         </div>
       </div>
     </section>
@@ -89,8 +89,7 @@
         <div>
           <h2 id="try-heading">3 Things To Try</h2>
           <p class="panel-subtitle">
-            Execute these three steps in sequence to verify clean checkpointing, fuel exhaustion
-            trapping, and byte-for-byte OPFS rollback.
+            Click these three buttons in order to save a snapshot, stop a runaway loop mid-write, and restore memory byte-for-byte.
           </p>
         </div>
         <button type="button" id="btn-reset-walkthrough" class="btn btn-subtle">Reset VM &amp; Steps</button>
@@ -102,10 +101,9 @@
             <span class="step-badge">Step 1</span>
             <span class="step-status" id="step-1-status">Ready</span>
           </div>
-          <h3>Save Clean Checkpoint &amp; Run 200 Steps (Fuel 5000)</h3>
+          <h3>Save Snapshot &amp; Run 200 Steps (Fuel 5000)</h3>
           <p>
-            Saves a baseline <code>vm-ckpt-*.bin</code> snapshot in OPFS, executes
-            <code>run_steps(200, 5000, 0)</code> inside the Worker, and inspects the 200-byte hex diff.
+            Saves a clean baseline file (<code>vm-ckpt-*.bin</code>) in OPFS, runs 200 writes inside the WebAssembly Worker with plenty of fuel, and highlights the 200 changed bytes below.
           </p>
           <button type="button" id="btn-try-1" class="btn btn-primary">
             1. Checkpoint &amp; Run 200 Steps
@@ -117,11 +115,9 @@
             <span class="step-badge">Step 2</span>
             <span class="step-status" id="step-2-status">Ready</span>
           </div>
-          <h3>Trigger Deterministic Fuel Trap (500 Steps with Fuel 50)</h3>
+          <h3>Force a Fuel Trap (500 Steps, Only 50 Fuel)</h3>
           <p>
-            Saves a pre-trap checkpoint, then executes <code>run_steps(500, 50, 0)</code>. The kernel
-            mutates 50 bytes, hits <code>fuel === 0</code>, and aborts via
-            <code>WebAssembly.RuntimeError</code>.
+            Saves a pre-run snapshot, then asks for 500 writes with only 50 units of fuel. The VM writes 50 bytes, hits <code>fuel === 0</code>, and halts cleanly with <code>WebAssembly.RuntimeError</code>.
           </p>
           <button type="button" id="btn-try-2" class="btn btn-danger">
             2. Trigger Fuel Trap (500 / 50)
@@ -133,10 +129,9 @@
             <span class="step-badge">Step 3</span>
             <span class="step-status" id="step-3-status">Ready</span>
           </div>
-          <h3>One-Click OPFS Rollback</h3>
+          <h3>Roll Back Partial Writes From OPFS</h3>
           <p>
-            Reads the clean pre-trap <code>vm-ckpt-*.bin</code> snapshot from OPFS and restores exact
-            pre-trap bytes into <code>WebAssembly.Memory</code> in milliseconds (0-byte delta).
+            Loads the pre-trap snapshot back from OPFS into <code>WebAssembly.Memory</code> in milliseconds, erasing all 50 half-written bytes (0-byte delta, matching SHA-256).
           </p>
           <button type="button" id="btn-try-3" class="btn btn-ok">
             3. Rollback from OPFS
@@ -315,11 +310,9 @@
     <section class="panel falsify-panel" aria-labelledby="falsify-heading">
       <div class="panel-header">
         <div>
-          <h2 id="falsify-heading">Falsification Lab: Multi-MB Memory Scaling &amp; Host-Import Stall vs. <code>worker.terminate()</code></h2>
+          <h2 id="falsify-heading">Where This Breaks Down: Large Memory Snapshots &amp; Blocking Host Calls</h2>
           <p class="panel-subtitle">
-            Directly tests both halves of the falsification signal: (1) full linear-memory OPFS checkpoint latency at
-            1 MiB, 8 MiB, and 32 MiB vs. 64 KiB dirty-page writes, and (2) a real Wasm <code>env.host_tick()</code>
-            synchronous stall that blocks fuel checks vs. <code>worker.terminate()</code> + cold respawn.
+            Test both practical limits of fuel-metered Wasm VMs: (1) how checkpoint latency grows from 1 MiB to 32 MiB compared to 64 KiB dirty-page writes, and (2) why a synchronous stall inside a host import ignores fuel limits until you kill the Worker with <code>worker.terminate()</code>.
           </p>
         </div>
       </div>
@@ -546,10 +539,36 @@
         </div>
 
         <figcaption>
-          Figure 1: Dedicated Worker execution serializes commands, isolates fuel-metered WebAssembly traps from the host tab, and persists binary checkpoints in OPFS for deterministic byte-level rollback.
+          Figure 1: Commands run in order inside a Dedicated Worker, halting runaway WebAssembly loops on fuel exhaustion and restoring binary snapshots from OPFS for exact rollback.
         </figcaption>
       </figure>
     </section>
+
+    <details class="glossary-panel">
+      <summary>Key terms &amp; further reading</summary>
+      <dl class="glossary-list">
+        <div class="glossary-entry">
+          <dt><a href="https://developer.mozilla.org/en-US/docs/WebAssembly/JavaScript_interface/Memory" target="_blank" rel="noopener noreferrer">WebAssembly Linear Memory</a></dt>
+          <dd>A contiguous, resizable byte buffer (in 64 KiB pages) used as a WebAssembly module's entire RAM, making snapshots a single raw binary copy.</dd>
+        </div>
+        <div class="glossary-entry">
+          <dt><a href="https://developer.mozilla.org/en-US/docs/WebAssembly/JavaScript_interface/RuntimeError" target="_blank" rel="noopener noreferrer">Fuel Metering &amp; RuntimeError Trap</a></dt>
+          <dd>A counter decremented inside compiled guest loops that executes WebAssembly's <code>unreachable</code> instruction when budget hits zero, halting execution cleanly.</dd>
+        </div>
+        <div class="glossary-entry">
+          <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system" target="_blank" rel="noopener noreferrer">OPFS &amp; SyncAccessHandle</a></dt>
+          <dd>The browser's Origin Private File System, which lets Dedicated Workers read and write binary checkpoint files (<code>vm-ckpt-*.bin</code>) synchronously at near-native speed.</dd>
+        </div>
+        <div class="glossary-entry">
+          <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/Worker/terminate" target="_blank" rel="noopener noreferrer">Dedicated Worker &amp; worker.terminate()</a></dt>
+          <dd>A separate background thread that keeps the UI responsive and can be killed immediately from the main thread if a blocking host call stalls before the next fuel check.</dd>
+        </div>
+        <div class="glossary-entry">
+          <dt><a href="https://developer.mozilla.org/en-US/docs/WebAssembly/Guides/Understanding_the_text_format" target="_blank" rel="noopener noreferrer">WAT (WebAssembly Text Format)</a></dt>
+          <dd>A readable instruction syntax compiled here directly into binary <code>.wasm</code> modules in JavaScript without dynamic JavaScript evaluation.</dd>
+        </div>
+      </dl>
+    </details>
 
     <section id="developer-code" class="dev-blueprint" aria-label="How this lab is set up and developer code blueprint">
       <div class="blueprint-header">
