@@ -56,8 +56,26 @@ export interface WasmKernelDescription {
   watListing: string;
 }
 
+export type GuestOp =
+  | { op: "SET" | "ADD" | "XOR"; addr: number; value: number; line: number }
+  | { op: "ASCII"; addr: number; text: string; line: number }
+  | { op: "LOOP"; count: number; addr: number; value: number; line: number };
+
+export interface CompiledGuestProgram {
+  wasmBytes: Uint8Array;
+  byteLength: number;
+  opCount: number;
+  estimatedFuelCost: number;
+  watPreview: string;
+}
+
+export const DEFAULT_GUEST_PROGRAM: string;
+export const GUEST_PROGRAM_PRESETS: Readonly<{ banner: string; trap: string }>;
+
 export function buildFuelWasmModule(): Uint8Array;
 export function buildHostImportWasmModule(): Uint8Array;
+export function parseGuestProgram(sourceText: string): { ops: GuestOp[]; estimatedFuelCost: number };
+export function compileGuestProgramToWasm(sourceText: string): CompiledGuestProgram;
 export function captureMemoryBytes(
   memory: WebAssembly.Memory | { buffer: ArrayBufferLike } | Uint8Array
 ): Uint8Array;

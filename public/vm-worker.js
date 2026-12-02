@@ -3,6 +3,7 @@ import {
   buildFuelWasmModule,
   buildHostImportWasmModule,
   captureMemoryBytes,
+  compileGuestProgramToWasm,
   computeMemoryDiff,
   describeWasmKernel,
   formatMemoryHexWindow,
@@ -787,6 +788,80 @@ async function handleWorkerMessage(event) {
         elapsedMs,
         persistenceMode: opfsState.mode,
         persistenceDetail: opfsState.detail,
+      });
+      return;
+    }
+
+    if (action === "runGuestProgram") {
+      const programText = String(payload.programText || "");
+      const fuelLimit = Math.max(0, Math.min(250000, Math.floor(Number(payload.fuelLimit) || 0)));
+      const beforeBytes = captureMemoryBytes(memory);
+
+      let compiled;
+      try {
+        compiled = compileGuestProgramToWasm(programText);
+      } catch (compileErr) {
+        self.postMessage({
+          requestId,
+          action,
+          ok: false,
+          errorName: "GuestCompileError",
+          errorMessage: compileErr instanceof Error ? compileErr.message : String(compileErr),
+          persistenceMode: opfsState.mode,
+          persistenceDetail: opfsState.detail,
+        });
+        return;
+      }
+
+      const tCompileEnd = performance.now();
+      const guestInst = await WebAssembly.instantiate(compiled.wasmBytes, {
+        env: { memory },
+      });
+      const mainFn = /** @type {(fuel: number) => number} */ (guestInst.instance.exports.main);
+
+      let trapped = false;
+      let errorName = null;
+      let errorMessage = null;
+      let remainingFuel = 0;
+
+      try {
+        remainingFuel = mainFn(fuelLimit);
+      } catch (err) {
+        trapped = true;
+        errorName = err instanceof Error ? err.name : "Error";
+        errorMessage = err instanceof Error ? err.message : String(err);
+        remainingFuel = 0;
+      }
+
+      const elapsedMs = Number((performance.now() - t0).toFixed(3));
+      const compileMs = Number((tCompileEnd - t0).toFixed(3));
+      const afterBytes = captureMemoryBytes(memory);
+      const memHash = await hashMemoryBytes(afterBytes);
+      const diff = computeMemoryDiff(beforeBytes, afterBytes);
+      const inspection = await buildInspectionState(afterBytes, windowStart, checkpointFilename);
+
+      self.postMessage({
+        requestId,
+        action,
+        ok: true,
+        trapped,
+        errorName,
+        errorMessage,
+        fuelLimit,
+        remainingFuel,
+        fuelConsumed: Math.max(0, fuelLimit - remainingFuel),
+        compiledByteLength: compiled.byteLength,
+        opCount: compiled.opCount,
+        estimatedFuelCost: compiled.estimatedFuelCost,
+        watPreview: compiled.watPreview,
+        compileMs,
+        elapsedMs,
+        memHash,
+        diff,
+        persistenceMode: opfsState.mode,
+        persistenceDetail: opfsState.detail,
+        checkpoints: listCheckpointSummaries(),
+        ...inspection,
       });
       return;
     }

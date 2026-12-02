@@ -281,6 +281,35 @@
       </div>
 
       <div id="memory-byte-grid" class="byte-grid" aria-label="256-byte linear memory matrix"></div>
+
+      <div class="guest-compiler-box" aria-label="Editable guest micro-WAT bytecode compiler">
+        <div class="controls-header">
+          <div>
+            <h3>Editable Guest Bytecode / Micro-WAT Program</h3>
+            <p class="hint-text">
+              Compiles directly to a real fuel-metered <code>.wasm</code> binary importing the VM&rsquo;s <code>env.memory</code>
+              (zero <code>eval</code>). Mutates live linear memory and rolls back cleanly from any OPFS checkpoint.
+            </p>
+          </div>
+          <div class="row-actions">
+            <button type="button" id="btn-guest-preset-banner" class="btn btn-subtle btn-compact">Preset: ASCII + Loop</button>
+            <button type="button" id="btn-guest-preset-trap" class="btn btn-subtle btn-compact">Preset: Partial Write -&gt; Trap</button>
+          </div>
+        </div>
+
+        <textarea id="guest-program-input" class="guest-program-textarea" rows="6" spellcheck="false" aria-label="Guest bytecode program source"></textarea>
+
+        <div class="guest-compiler-bar">
+          <div class="field-inline">
+            <label for="guest-program-fuel">Program Fuel Limit</label>
+            <input id="guest-program-fuel" type="number" min="0" max="250000" value="100">
+          </div>
+          <div class="row-actions">
+            <button type="button" id="btn-run-guest-program" class="btn btn-primary btn-compact">Compile &amp; Run Guest .wasm</button>
+            <span id="guest-compiler-meta" class="hint-text">Ready to compile to WebAssembly binary.</span>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section class="panel falsify-panel" aria-labelledby="falsify-heading">

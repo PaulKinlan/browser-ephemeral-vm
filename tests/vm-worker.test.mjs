@@ -220,6 +220,28 @@ describe("Dedicated VM Worker lifecycle, traps, and OPFS rollback", () => {
       assert.equal(hostProbeRes.probe.trapped, true);
       assert.equal(hostProbeRes.probe.hostCalls, 4);
       assert.ok(hostProbeRes.probe.observedHostStallMs >= 10);
+
+      // Editable guest bytecode compiles and executes against VM linear memory, then rolls back cleanly
+      const guestRes = await runWorkerMessage(fakeSelf, {
+        requestId: 26,
+        action: "runGuestProgram",
+        programText: "ASCII 0x0000 HI_VM\nSET 0x0010 0x2A",
+        fuelLimit: 50,
+        checkpointFilename: ckptFilename,
+      });
+      assert.equal(guestRes.ok, true);
+      assert.equal(guestRes.trapped, false);
+      assert.equal(guestRes.opCount, 2);
+      assert.equal(guestRes.fuelConsumed, 6);
+      assert.ok(guestRes.compiledByteLength > 30);
+      assert.notEqual(guestRes.memHash, cleanHash);
+
+      const rollbackAfterGuest = await runWorkerMessage(fakeSelf, {
+        requestId: 27,
+        action: "restoreCheckpoint",
+        filename: ckptFilename,
+      });
+      assert.equal(rollbackAfterGuest.memHash, cleanHash);
     } finally {
       if (prevSelf === undefined) {
         delete globalThis.self;

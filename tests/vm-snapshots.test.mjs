@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import {
   WASM_PAGE_SIZE,
   VM_PRESETS,
+  DEFAULT_GUEST_PROGRAM,
+  GUEST_PROGRAM_PRESETS,
   buildFuelWasmModule,
   buildHostImportWasmModule,
+  compileGuestProgramToWasm,
   captureMemoryBytes,
   computeMemoryDiff,
   restoreMemoryBytes,
@@ -167,5 +170,46 @@ describe("fuel-metered Wasm kernel and snapshot diff library", () => {
     assert.throws(() => runWithHost(10, 2), WebAssembly.RuntimeError);
     // Called on iter 0 (fuel 2->1), iter 1 (fuel 1->0), and iter 2 before fuel<=0 traps -> 3 calls!
     assert.equal(tickCount, 3);
+  });
+
+  it("compileGuestProgramToWasm compiles editable bytecode to valid fuel-metered Wasm and traps when fuel runs out", async () => {
+    const compiled = compileGuestProgramToWasm(DEFAULT_GUEST_PROGRAM);
+    assert.equal(WebAssembly.validate(compiled.wasmBytes), true);
+    assert.equal(compiled.opCount, 5);
+    assert.equal(compiled.estimatedFuelCost, 11 + 1 + 1 + 1 + 16);
+
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 1 });
+    const { instance } = await WebAssembly.instantiate(compiled.wasmBytes, {
+      env: { memory },
+    });
+    const main = /** @type {(fuel: number) => number} */ (instance.exports.main);
+    const remaining = main(100);
+    assert.equal(remaining, 70);
+
+    const view = new Uint8Array(memory.buffer);
+    assert.equal(new TextDecoder().decode(view.slice(0, 11)), "AGENT_VM_OK");
+    // 0x42 + 0x05 = 0x47; 0x47 ^ 0x0F = 0x48
+    assert.equal(view[0x10], 0x48);
+    assert.equal(view[0x20], 3);
+    assert.equal(view[0x2f], 3);
+
+    // Trap preset with small fuel budget mutates partial bytes and throws RuntimeError
+    const trapCompiled = compileGuestProgramToWasm(GUEST_PROGRAM_PRESETS.trap);
+    assert.equal(WebAssembly.validate(trapCompiled.wasmBytes), true);
+    const trapMem = new WebAssembly.Memory({ initial: 1, maximum: 1 });
+    const trapInst = await WebAssembly.instantiate(trapCompiled.wasmBytes, {
+      env: { memory: trapMem },
+    });
+    const trapMain = /** @type {(fuel: number) => number} */ (trapInst.instance.exports.main);
+    assert.throws(() => trapMain(20), WebAssembly.RuntimeError);
+    const trapView = new Uint8Array(trapMem.buffer);
+    assert.equal(new TextDecoder().decode(trapView.slice(0, 13)), "PARTIAL_WRITE");
+    // 20 fuel - 13 ASCII bytes = 7 loop iterations before trapping
+    assert.equal(trapView[0x20], 7);
+    assert.equal(trapView[0x26], 7);
+    assert.equal(trapView[0x27], 0);
+
+    // Invalid instruction produces clear line-numbered compile error
+    assert.throws(() => compileGuestProgramToWasm("BADOP 0x00 1"), /Line 1: unsupported instruction/);
   });
 });

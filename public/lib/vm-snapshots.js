@@ -321,6 +321,280 @@ export function buildHostImportWasmModule() {
   ]);
 }
 
+export const DEFAULT_GUEST_PROGRAM = [
+  ";; Micro-WAT / Bytecode Guest Program (compiles directly to fuel-metered .wasm)",
+  ";; Ops: SET <addr> <byte> | ADD <addr> <delta> | XOR <addr> <mask> | ASCII <addr> <text> | LOOP <count> <addr> <delta>",
+  "ASCII 0x0000 AGENT_VM_OK",
+  "SET 0x0010 0x42",
+  "ADD 0x0010 0x05",
+  "XOR 0x0010 0x0F",
+  "LOOP 16 0x0020 3",
+].join("\n");
+
+export const GUEST_PROGRAM_PRESETS = Object.freeze({
+  banner: DEFAULT_GUEST_PROGRAM,
+  trap: [
+    ";; Mutates 32 bytes then exhausts a small fuel budget (e.g. fuel=25)",
+    "ASCII 0x0000 PARTIAL_WRITE",
+    "LOOP 200 0x0020 7",
+  ].join("\n"),
+});
+
+/**
+ * Parses an integer token (decimal or 0x hex) within bounds.
+ * @param {string} raw
+ * @param {number} lineNum
+ * @param {string} fieldName
+ * @param {number} min
+ * @param {number} max
+ * @returns {number}
+ */
+function parseIntToken(raw, lineNum, fieldName, min, max) {
+  if (!/^(-?(0x[0-9a-f]+|\d+))$/i.test(raw)) {
+    throw new Error(`Line ${lineNum}: invalid ${fieldName} "${raw}"`);
+  }
+  const value = Number.parseInt(raw, raw.toLowerCase().startsWith("0x") || raw.toLowerCase().startsWith("-0x") ? 16 : 10);
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`Line ${lineNum}: ${fieldName} (${value}) out of range [${min}, ${max}]`);
+  }
+  return value;
+}
+
+/**
+ * Parses editable micro-WAT / bytecode lines into validated AST operations.
+ * @param {string} sourceText
+ */
+export function parseGuestProgram(sourceText) {
+  const lines = String(sourceText ?? "").split(/\r?\n/);
+  /** @type {Array<import('./vm-snapshots.d.ts').GuestOp>} */
+  const ops = [];
+  let estimatedFuelCost = 0;
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const lineNum = idx + 1;
+    const stripped = lines[idx].replace(/(?:;;|#).*$/, "").trim();
+    if (!stripped) continue;
+
+    const firstSpace = stripped.search(/\s/);
+    const opcode = (firstSpace === -1 ? stripped : stripped.slice(0, firstSpace)).toUpperCase();
+    const rest = firstSpace === -1 ? "" : stripped.slice(firstSpace).trim();
+
+    if (opcode === "SET" || opcode === "ADD" || opcode === "XOR") {
+      const parts = rest.split(/\s+/).filter(Boolean);
+      if (parts.length !== 2) {
+        throw new Error(`Line ${lineNum}: ${opcode} expects 2 arguments (<addr> <value>).`);
+      }
+      const addr = parseIntToken(parts[0], lineNum, "address", 0, WASM_PAGE_SIZE - 1);
+      const val = parseIntToken(parts[1], lineNum, "byte value", -255, 255);
+      ops.push({ op: opcode, addr, value: val & 0xff, line: lineNum });
+      estimatedFuelCost += 1;
+      continue;
+    }
+
+    if (opcode === "ASCII") {
+      const sp = rest.search(/\s/);
+      if (sp === -1) {
+        throw new Error(`Line ${lineNum}: ASCII expects <addr> <text>.`);
+      }
+      const addrTok = rest.slice(0, sp);
+      let textVal = rest.slice(sp).trim();
+      if (
+        (textVal.startsWith('"') && textVal.endsWith('"')) ||
+        (textVal.startsWith("'") && textVal.endsWith("'"))
+      ) {
+        textVal = textVal.slice(1, -1);
+      }
+      if (!textVal || textVal.length > 128) {
+        throw new Error(`Line ${lineNum}: ASCII text must be 1–128 characters.`);
+      }
+      const addr = parseIntToken(addrTok, lineNum, "address", 0, WASM_PAGE_SIZE - 1);
+      ops.push({ op: "ASCII", addr, text: textVal, line: lineNum });
+      estimatedFuelCost += textVal.length;
+      continue;
+    }
+
+    if (opcode === "LOOP") {
+      const parts = rest.split(/\s+/).filter(Boolean);
+      if (parts.length !== 3) {
+        throw new Error(`Line ${lineNum}: LOOP expects 3 arguments (<count> <startAddr> <delta>).`);
+      }
+      const count = parseIntToken(parts[0], lineNum, "count", 1, 100000);
+      const addr = parseIntToken(parts[1], lineNum, "startAddr", 0, WASM_PAGE_SIZE - 1);
+      const delta = parseIntToken(parts[2], lineNum, "delta", -255, 255);
+      ops.push({ op: "LOOP", count, addr, value: delta & 0xff, line: lineNum });
+      estimatedFuelCost += count;
+      continue;
+    }
+
+    throw new Error(`Line ${lineNum}: unsupported instruction "${opcode}" (use SET, ADD, XOR, ASCII, or LOOP).`);
+  }
+
+  if (ops.length === 0) {
+    throw new Error("Guest program contains no instructions.");
+  }
+  if (ops.length > 256) {
+    throw new Error("Guest program exceeds maximum of 256 instructions.");
+  }
+
+  return { ops, estimatedFuelCost };
+}
+
+/**
+ * Compiles editable micro-WAT / bytecode source into a real fuel-metered WebAssembly
+ * module importing `{ env: { memory } }` and exporting `main(fuel_limit: i32) -> i32`.
+ * Pure deterministic binary assembly without dynamic JS execution.
+ * @param {string} sourceText
+ */
+export function compileGuestProgramToWasm(sourceText) {
+  const { ops, estimatedFuelCost } = parseGuestProgram(sourceText);
+  const magicAndVersion = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+
+  // Type 0: (i32) -> (i32)
+  const typeSection = encodeSection(1, [0x01, 0x60, 0x01, 0x7f, 0x01, 0x7f]);
+
+  // Import env.memory (min 1 page, unbounded import constraint)
+  const importSection = encodeSection(2, [
+    0x01,
+    ...encodeName("env"),
+    ...encodeName("memory"),
+    0x02, // kind: memory
+    0x00, // limits: min only
+    0x01, // min = 1 page
+  ]);
+
+  // Function 0 -> Type 0
+  const functionSection = encodeSection(3, [0x01, 0x00]);
+
+  // Export "main" -> func 0
+  const exportSection = encodeSection(7, [0x01, ...encodeName("main"), 0x00, 0x00]);
+
+  /** @type {number[]} */
+  const body = [
+    0x01, 0x01, 0x7f, // 1 local: $1 = loop counter i (i32); $0 = fuel param
+  ];
+
+  const emitFuelCheck = () => {
+    body.push(
+      0x20, 0x00, // local.get $fuel
+      0x41, 0x00, // i32.const 0
+      0x4c, // i32.le_s
+      0x04, 0x40, // if
+        0x00, // unreachable
+      0x0b, // end if
+      0x20, 0x00, // local.get $fuel
+      0x41, 0x01, // i32.const 1
+      0x6b, // i32.sub
+      0x21, 0x00, // local.set $fuel
+    );
+  };
+
+  /** @type {string[]} */
+  const watLines = [
+    '(module',
+    '  (import "env" "memory" (memory 1))',
+    '  (func (export "main") (param $fuel i32) (result i32)',
+    '    (local $i i32)',
+  ];
+
+  for (const op of ops) {
+    if (op.op === "SET") {
+      emitFuelCheck();
+      body.push(
+        0x41, ...encodeS32(op.addr),
+        0x41, ...encodeS32(op.value),
+        0x3a, 0x00, 0x00, // i32.store8
+      );
+      watLines.push(`    ;; fuel--; mem[0x${toHex(op.addr, 4)}] = 0x${toHex(op.value, 2)}`);
+      watLines.push(`    (i32.store8 (i32.const ${op.addr}) (i32.const ${op.value}))`);
+    } else if (op.op === "ADD" || op.op === "XOR") {
+      emitFuelCheck();
+      body.push(
+        0x41, ...encodeS32(op.addr),
+        0x41, ...encodeS32(op.addr),
+        0x2d, 0x00, 0x00, // i32.load8_u
+        0x41, ...encodeS32(op.value),
+        op.op === "ADD" ? 0x6a : 0x73, // i32.add | i32.xor
+        0x3a, 0x00, 0x00, // i32.store8
+      );
+      const watOp = op.op === "ADD" ? "i32.add" : "i32.xor";
+      watLines.push(`    (i32.store8 (i32.const ${op.addr}) (${watOp} (i32.load8_u (i32.const ${op.addr})) (i32.const ${op.value})))`);
+    } else if (op.op === "ASCII") {
+      const bytes = new TextEncoder().encode(op.text);
+      for (let bIdx = 0; bIdx < bytes.length; bIdx += 1) {
+        const targetAddr = (op.addr + bIdx) & (WASM_PAGE_SIZE - 1);
+        emitFuelCheck();
+        body.push(
+          0x41, ...encodeS32(targetAddr),
+          0x41, ...encodeS32(bytes[bIdx]),
+          0x3a, 0x00, 0x00,
+        );
+      }
+      watLines.push(`    ;; ASCII "${op.text}" (${bytes.length} bytes at 0x${toHex(op.addr, 4)})`);
+    } else if (op.op === "LOOP") {
+      body.push(
+        0x41, 0x00, // i32.const 0
+        0x21, 0x01, // local.set $i
+        0x02, 0x40, // block $exit
+          0x03, 0x40, // loop $step
+            0x20, 0x01, // local.get $i
+            0x41, ...encodeS32(op.count),
+            0x4e, // i32.ge_s
+            0x0d, 0x01, // br_if 1 ($exit)
+      );
+      emitFuelCheck();
+      body.push(
+            0x41, ...encodeS32(op.addr),
+            0x20, 0x01,
+            0x6a, // i32.add
+            0x41, ...encodeS32(WASM_PAGE_SIZE - 1),
+            0x71, // i32.and
+            0x41, ...encodeS32(op.addr),
+            0x20, 0x01,
+            0x6a,
+            0x41, ...encodeS32(WASM_PAGE_SIZE - 1),
+            0x71,
+            0x2d, 0x00, 0x00, // i32.load8_u
+            0x41, ...encodeS32(op.value),
+            0x6a, // i32.add
+            0x3a, 0x00, 0x00, // i32.store8
+            0x20, 0x01,
+            0x41, 0x01,
+            0x6a,
+            0x21, 0x01,
+            0x0c, 0x00, // br 0 ($step)
+          0x0b, // end loop
+        0x0b, // end block
+      );
+      watLines.push(`    ;; LOOP ${op.count}x from 0x${toHex(op.addr, 4)} (+${op.value} mod 256 per byte, fuel-checked each step)`);
+    }
+  }
+
+  body.push(
+    0x20, 0x00, // local.get $fuel
+    0x0b, // end func
+  );
+
+  watLines.push("    (local.get $fuel)", "  )", ")");
+
+  const codeSection = encodeSection(10, [0x01, ...encodeU32(body.length), ...body]);
+  const wasmBytes = new Uint8Array([
+    ...magicAndVersion,
+    ...typeSection,
+    ...importSection,
+    ...functionSection,
+    ...exportSection,
+    ...codeSection,
+  ]);
+
+  return {
+    wasmBytes,
+    byteLength: wasmBytes.byteLength,
+    opCount: ops.length,
+    estimatedFuelCost,
+    watPreview: watLines.join("\n"),
+  };
+}
+
 /**
  * Extracts raw bytes from a WebAssembly.Memory or buffer-like source.
  * @param {WebAssembly.Memory | { buffer: ArrayBufferLike } | Uint8Array} memory

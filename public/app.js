@@ -1,4 +1,9 @@
-import { VM_PRESETS, toHex } from "./lib/vm-snapshots.js";
+import {
+  DEFAULT_GUEST_PROGRAM,
+  GUEST_PROGRAM_PRESETS,
+  VM_PRESETS,
+  toHex,
+} from "./lib/vm-snapshots.js";
 import { highlightElement } from "./lib/syntax-highlight.js";
 
 const isEmbedMode = new URLSearchParams(window.location.search).get("embed") === "1";
@@ -98,6 +103,12 @@ const els = {
   btnHostStallProbe: /** @type {HTMLButtonElement | null} */ (document.getElementById("btn-host-stall-probe")),
   btnTerminateCompare: /** @type {HTMLButtonElement | null} */ (document.getElementById("btn-terminate-compare")),
   codeHostStallOutput: /** @type {HTMLElement | null} */ (document.getElementById("code-host-stall-output")),
+  guestProgramInput: /** @type {HTMLTextAreaElement | null} */ (document.getElementById("guest-program-input")),
+  guestProgramFuel: /** @type {HTMLInputElement | null} */ (document.getElementById("guest-program-fuel")),
+  btnRunGuestProgram: /** @type {HTMLButtonElement | null} */ (document.getElementById("btn-run-guest-program")),
+  btnGuestPresetBanner: /** @type {HTMLButtonElement | null} */ (document.getElementById("btn-guest-preset-banner")),
+  btnGuestPresetTrap: /** @type {HTMLButtonElement | null} */ (document.getElementById("btn-guest-preset-trap")),
+  guestCompilerMeta: /** @type {HTMLElement | null} */ (document.getElementById("guest-compiler-meta")),
 };
 
 /**
@@ -785,10 +796,59 @@ function highlightStaticCodeBlocks() {
   }
 }
 
+async function runEditableGuestProgram() {
+  if (!els.guestProgramInput || !els.btnRunGuestProgram) return;
+  const programText = els.guestProgramInput.value;
+  const fuelLimit = Math.max(0, Number.parseInt(els.guestProgramFuel?.value || "100", 10) || 0);
+  els.btnRunGuestProgram.disabled = true;
+  setStatus("COMPILING GUEST .WASM…", "warn");
+
+  try {
+    const res = await callWorker("runGuestProgram", { programText, fuelLimit });
+    if (!res.ok) {
+      if (els.guestCompilerMeta) {
+        els.guestCompilerMeta.textContent = `${res.errorName}: ${res.errorMessage}`;
+      }
+      setStatus("COMPILE ERROR", "danger");
+      return;
+    }
+
+    if (res.trapped) {
+      setStatus("GUEST TRAP: FUEL EXHAUSTED", "danger");
+      if (els.guestCompilerMeta) {
+        els.guestCompilerMeta.textContent = `Compiled ${res.compiledByteLength} B (${res.opCount} ops) -> trapped via ${res.errorName} after consuming ${res.fuelConsumed} fuel (${res.diff?.totalDelta ?? 0} B mutated).`;
+      }
+    } else {
+      setStatus("GUEST .WASM COMPLETED", "ok");
+      if (els.guestCompilerMeta) {
+        els.guestCompilerMeta.textContent = `Compiled ${res.compiledByteLength} B (${res.opCount} ops, ${res.compileMs} ms) -> ${res.fuelConsumed}/${res.fuelLimit} fuel used, ${res.diff?.totalDelta ?? 0} B mutated.`;
+      }
+    }
+
+    if (res.watPreview) {
+      highlightElement(
+        els.codeWasmDisasm,
+        [
+          `;; Compiled editable guest .wasm module (${res.compiledByteLength} bytes, ${res.opCount} ops)`,
+          res.watPreview,
+        ].join("\n"),
+        "wat"
+      );
+    }
+
+    applyWorkerSnapshotUpdate(res);
+  } finally {
+    els.btnRunGuestProgram.disabled = false;
+  }
+}
+
 async function bootstrap() {
   highlightStaticCodeBlocks();
   syncPatchFieldVisibility();
   renderPresetButtons();
+  if (els.guestProgramInput && !els.guestProgramInput.value.trim()) {
+    els.guestProgramInput.value = DEFAULT_GUEST_PROGRAM;
+  }
 
   await fetchEdgePresets();
   const initRes = await callWorker("init", {});
@@ -860,6 +920,17 @@ els.btnHostStallProbe?.addEventListener("click", () => {
 });
 els.btnTerminateCompare?.addEventListener("click", () => {
   void runWorkerTerminateComparison();
+});
+els.btnRunGuestProgram?.addEventListener("click", () => {
+  void runEditableGuestProgram();
+});
+els.btnGuestPresetBanner?.addEventListener("click", () => {
+  if (els.guestProgramInput) els.guestProgramInput.value = GUEST_PROGRAM_PRESETS.banner;
+  if (els.guestProgramFuel) els.guestProgramFuel.value = "100";
+});
+els.btnGuestPresetTrap?.addEventListener("click", () => {
+  if (els.guestProgramInput) els.guestProgramInput.value = GUEST_PROGRAM_PRESETS.trap;
+  if (els.guestProgramFuel) els.guestProgramFuel.value = "25";
 });
 
 els.btnResetWalkthrough.addEventListener("click", async () => {

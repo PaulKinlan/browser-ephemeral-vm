@@ -131,6 +131,8 @@ describe("Cloudflare Edge Worker HTTP routing and security headers", () => {
     assert.match(html, /id="btn-run-scaling-bench"/);
     assert.match(html, /id="btn-host-stall-probe"/);
     assert.match(html, /id="btn-terminate-compare"/);
+    assert.match(html, /id="guest-program-input"/);
+    assert.match(html, /id="btn-run-guest-program"/);
     assert.match(css, /container:\s*arch-diagram\s*\/\s*inline-size/);
     assert.match(css, /prefers-color-scheme:\s*dark/);
   });
